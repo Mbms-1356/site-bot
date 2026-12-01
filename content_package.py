@@ -55,10 +55,27 @@ def make_package(article: Dict[str, Any], source_link: str, source_text: str,
                      'بدون وعده سود، بدون سیگنال خرید یا فروش، بدون لوگوی ساختگی، فضای خالی امن برای تیتر فارسی؛ '
                      'در صورت وجود لوگوی رسمی، همان لوگو را در گوشه امن کاور استفاده کن.')
     hooks = [
-        f'بیشتر معامله‌گران در «{title}» دقیقاً همین اشتباه را تکرار می‌کنند؛ دلیلش چیست؟',
-        f'قبل از هر تصمیم درباره «{title}»، این نکته مهم را از دست ندهید.',
-        f'اگر نتیجه تحلیل شما با انتظار‌تان فرق دارد، این بخش از «{title}» را ببینید.',
+        f'چرا در موضوع «{title}» بیشتر اشتباه‌ها قبل از ورود اتفاق می‌افتند؟',
+        f'قبل از تصمیم‌گیری درباره «{title}»، این نکته آموزشی را از دست ندهید.',
+        f'اگر نتیجه تحلیل‌تان با انتظار شما فرق دارد، این بخش را با دقت ببینید.',
     ]
+    instagram_caption = (hooks[0] + '\n\n' + excerpt + '\n\n' +
+                         'ذخیره کنید و برای مرور دوباره بفرستید.\n\n' + cta + '\n\n' + risk_notice)
+    telegram_text = ('📌 ' + title + '\n\n' + excerpt + '\n\n' +
+                     'نکته کلیدی: قبل از هر تصمیم، سناریو و ریسک را مکتوب کنید.\n\n' +
+                     cta + '\n\n' + risk_notice)
+    whatsapp_text = ('سلام؛ یک نکته کوتاه و کاربردی درباره «' + title + '»:\n\n' +
+                     excerpt[:650] + '\n\n' + 'اگر مفید بود، برای مرور بعدی ذخیره‌اش کنید.\n' +
+                     cta + '\n' + risk_notice)
+    tiktok_caption = (hooks[1] + '\n\n' + excerpt[:500] + '\n\n' +
+                      'ادامه توضیح در محتوای کامل.\n' + risk_notice)
+    youtube_description = (title + '\n\n' + excerpt + '\n\n' +
+                           'در این ویدئو، موضوع از نگاه آموزشی و ریسک‌محور بررسی می‌شود.\n\n' +
+                           cta + '\n\n' + risk_notice)
+    linkedin_text = ('یادداشت آموزشی\n\n' + title + '\n\n' + excerpt + '\n\n' +
+                     'پرسش برای گفت‌وگو: شما این نکته را در ژورنال خود چگونه ثبت می‌کنید؟\n\n' +
+                     cta + '\n\n' + risk_notice)
+    x_text = (hooks[2] + '\n\n' + excerpt[:240] + '\n\n' + risk_notice)
     return {
         'schema_version': '1.1',
         'id': source_id(source_link, source_text),
@@ -76,7 +93,7 @@ def make_package(article: Dict[str, Any], source_link: str, source_text: str,
                 'image_alt': 'تصویر آموزشی درباره ' + title,
                 'hashtags': tags},
         'podcast': {'script': script, 'audio_url': audio_url},
-        'short_video': {'hooks': hooks, 'script': reel_script[:1200], 'duration_seconds': 45,
+        'short_video': {'hooks': hooks, 'script': reel_script[:2400], 'duration_seconds': None,
                         'caption_overlay': title, 'cta': cta},
         'visuals': {
             'status': 'draft_only',
@@ -93,13 +110,13 @@ def make_package(article: Dict[str, Any], source_link: str, source_text: str,
             'generation': {'provider': 'pending', 'approved_by': None, 'approved_at': None},
         },
         'platforms': {
-            'instagram': {'caption': excerpt + '\n\n' + cta + '\n\n' + risk_notice, 'hashtags': tags},
-            'telegram': {'text': title + '\n\n' + excerpt + '\n\n' + cta + '\n\n' + risk_notice, 'hashtags': tags},
-            'whatsapp': {'text': title + '\n' + excerpt[:500] + '\n' + cta + '\n' + risk_notice, 'hashtags': tags[:6]},
-            'tiktok': {'caption': hooks[0] + '\n' + cta + '\n' + risk_notice, 'hashtags': tags[:8]},
-            'youtube': {'title': seo_title, 'description': excerpt + '\n\n' + cta + '\n\n' + risk_notice, 'tags': keywords, 'hashtags': tags},
-            'linkedin': {'text': 'یادداشت آموزشی: ' + title + '\n\n' + excerpt + '\n\n' + cta + '\n\n' + risk_notice, 'hashtags': tags[:6]},
-            'x': {'text': hooks[0] + '\n' + excerpt[:240] + '\n' + cta + '\n' + risk_notice, 'hashtags': tags[:5]},
+            'instagram': {'caption': instagram_caption, 'hashtags': tags},
+            'telegram': {'text': telegram_text, 'hashtags': tags},
+            'whatsapp': {'text': whatsapp_text, 'hashtags': tags[:6]},
+            'tiktok': {'caption': tiktok_caption, 'hashtags': tags[:8]},
+            'youtube': {'title': seo_title, 'description': youtube_description, 'tags': keywords, 'hashtags': tags},
+            'linkedin': {'text': linkedin_text, 'hashtags': tags[:6]},
+            'x': {'text': x_text, 'hashtags': tags[:5]},
         },
         'quality': {'score': 0, 'checks': {'source_present': bool(source_text or transcript),
                     'has_title': bool(title), 'has_description': bool(article.get('description')),

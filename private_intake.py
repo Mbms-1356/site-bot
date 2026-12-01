@@ -133,12 +133,13 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
                 if audio_preview:
                     tg_upload('sendAudio', 'audio', package.get('slug', 'podcast') + '.mp3', audio_preview, chat_id,
                               '🔊 پیش‌نمایش صوتی مقاله — هنوز منتشر نشده است', menu)
-                    if render_reel:
-                        reel_audio = make_audio(article.get('reel_script') or article.get('podcast_script', ''))
-                        reel_preview = render_reel(data, reel_audio, article.get('reel_script') or article.get('podcast_script', ''))
-                        if reel_preview:
-                            tg_upload('sendVideo', 'video', package.get('slug', 'reel') + '.mp4', reel_preview, chat_id,
-                              '🎬 پیش‌نمایش ریلز ۹:۱۶ — هنوز منتشر نشده است', menu)
+                if render_reel:
+                    reel_script = article.get('reel_script') or article.get('podcast_script', '')
+                    reel_audio = make_audio(reel_script)
+                    reel_preview = render_reel(data, reel_audio, reel_script)
+                    if reel_preview:
+                        tg_upload('sendVideo', 'video', package.get('slug', 'reel') + '.mp4', reel_preview, chat_id,
+                          '🎬 پیش‌نمایش ویدیوی آموزشی کامل ۹:۱۶ — هنوز منتشر نشده است', menu)
         if preview_package_fn:
             preview_package_fn(chat_id, package, article, audio_preview, reel_preview, data, False)
         tg_send(chat_id, f"✅ عکس با OCR خوانده شد و پیش‌نویس ساخته شد.\n🔎 متن استخراج‌شده: {len(extracted)} کاراکتر\n📊 امتیاز: {package['quality']['score']}\n\n{_result_links(package, package.get('source', {}).get('media_url', ''))}", menu)

@@ -595,9 +595,9 @@ def vision_analyze(data, name='image.jpg'):
 
 def make_article(source, transcript):
     prompt = '''از محتوای آموزشی زیر فقط JSON معتبر تولید کن. موضوع فارکس و LIT است. ادعای سود قطعی، سیگنال خرید/فروش و وعده درآمد ممنوع است. پاسخ فارسی باشد.
-فیلدها: slug انگلیسی کوتاه، title فارسی، seo_title حداکثر 60 کاراکتر، description حداکثر 155 کاراکتر، keywords آرایه 5 تا 8تایی، body آرایه‌ای از 5 تا 8 پاراگراف آموزشی، excerpt یک پاراگراف، podcast_script متن روان 2 تا 4 دقیقه‌ای، reel_script متن مستقل و کامل 90 تا 110 کلمه‌ای برای ریلز دقیقاً 45 ثانیه‌ای، category.
+فیلدها: slug انگلیسی کوتاه، title فارسی، seo_title حداکثر 60 کاراکتر، description حداکثر 155 کاراکتر، keywords آرایه 5 تا 8تایی، body آرایه‌ای از 5 تا 8 پاراگراف آموزشی، excerpt یک پاراگراف، podcast_script متن روان 3 تا 5 دقیقه‌ای، reel_script متن مستقل و کامل 160 تا 220 کلمه‌ای برای یک ویدیوی عمودی آموزشی کامل؛ مدت ویدیو باید از طول واقعی صوت به دست بیاید و هرگز به 45 ثانیه بریده نشود، category.
 منبع را تحریف نکن و اگر نکته‌ای نامطمئن است آن را قطعی ننویس. podcast_script باید برای خواندن انسانی باشد: جمله‌های کوتاه، لحن گفتاری محترمانه، مکث طبیعی با ویرگول و نقطه، بدون تیتر، بولت، ایموجی، Markdown یا توضیح داخل پرانتز. متن صوتی نباید چیزی بیشتر از منبع ادعا کند.
-reel_script باید روایتی مستقل و کامل از همان موضوع باشد؛ با شروع قلاب‌دار، توضیح روشن، جمع‌بندی و دعوت غیرتحمیلی به مطالعه ادامه مطلب. ادعای سود قطعی یا سیگنال نداشته باشد.
+reel_script باید روایتی مستقل و کامل از همان موضوع باشد؛ با شروع قلاب‌دار، توضیح روشن، یک مثال آموزشی، جمع‌بندی و دعوت غیرتحمیلی به مطالعه ادامه مطلب. ادعای سود قطعی یا سیگنال نداشته باشد.
 CONTENT:
 ''' + source[:12000] + '\nTRANSCRIPT:\n' + transcript[:30000]
     if not OPENROUTER: return None
@@ -632,10 +632,7 @@ def make_audio(script):
     if not script: return None
     try:
         import asyncio, edge_tts
-        script = re.sub(r'[*_#`]+', '', str(script))
-        script = re.sub(r'\[[^\]]*\]', '', script)
-        script = re.sub(r'\([^)]*\)', '', script)
-        script = re.sub(r'\s+', ' ', script).strip()
+        script = normalize_fa_speech(str(script))
         path = tempfile.mktemp(suffix='.mp3')
         async def go():
             await edge_tts.Communicate(script[:12000], 'fa-IR-DilaraNeural').save(path)
@@ -643,6 +640,25 @@ def make_audio(script):
         return Path(path).read_bytes() if Path(path).exists() else None
     except Exception:
         return None
+
+
+def normalize_fa_speech(text):
+    """Prepare spoken Persian without changing the display/article text."""
+    text = re.sub(r'[*_#`]+', '', text or '')
+    text = re.sub(r'\[([^\]]*)\]', r'، \1، ', text)
+    text = re.sub(r'[()]', '،', text)
+    replacements = {
+        'Forex': 'فارکس', 'forex': 'فارکس', 'LIT': 'ال آی تی', 'Lit': 'ال آی تی',
+        'POI': 'پی او آی', 'BOS': 'بی او اس', 'CHOCH': 'چنج آو کاراکتر',
+        'FOMO': 'فومو', 'Imbalance': 'ایمبالانس', 'Order Block': 'اُردر بلاک',
+        'Premium': 'پریمیوم', 'Discount': 'دیسکانت', 'Sweep': 'سویپ',
+        'R:R': 'ریسک به بازده', '%': ' درصد ', '$': ' دلار ',
+    }
+    for source, spoken in replacements.items():
+        text = text.replace(source, spoken)
+    text = text.translate(str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹'))
+    text = re.sub(r'https?://\S+', ' لینک ', text)
+    return re.sub(r'\s+', ' ', text).strip()[:14000]
 
 
 def handle_post(post):
