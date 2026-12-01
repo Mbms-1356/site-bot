@@ -11,6 +11,7 @@ concurrency:
 jobs:
   publish-content:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     env:
       TOKEN_CONTENT_AGENT: ${{ secrets.TOKEN_CONTENT_AGENT }}
       GH_PAT: ${{ secrets.GH_PAT }}

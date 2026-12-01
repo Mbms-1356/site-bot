@@ -730,7 +730,7 @@ def handle_post(post):
     return 'preview-ready:' + slug + (':audio' if audio else ':text-only') + ':awaiting-approval'
 
 
-def main():
+def process_once():
     st = state_load(); offset = int(st.get('offset', 0))
     try:
         identity = tg('getMe').get('result', {})
@@ -738,9 +738,9 @@ def main():
     except Exception as exc:
         print('telegram-identity-failed:', str(exc)[:180])
     try:
-        # GitHub Actions is already invoked on a schedule; do not add a long
-        # Telegram long-poll delay to each short-lived runner.
-        updates = tg('getUpdates', {'offset': offset + 1, 'timeout': 0, 'allowed_updates': json.dumps(['message', 'callback_query', 'channel_post'])}).get('result', [])
+        # Keep a short long-poll so a scheduled runner can receive new
+        # messages promptly instead of checking Telegram only once per run.
+        updates = tg('getUpdates', {'offset': offset + 1, 'timeout': 15, 'allowed_updates': json.dumps(['message', 'callback_query', 'channel_post'])}).get('result', [])
     except Exception as exc:
         print('telegram-poll-failed:', str(exc)[:200])
         return
@@ -1059,5 +1059,14 @@ def main():
     if updates:
         state_save(st)
     print('content-agent', len(updates), results)
+
+
+def main():
+    """Poll for the duration of one Actions slot, then exit cleanly."""
+    deadline = time.monotonic() + int(os.environ.get('CONTENT_RUN_SECONDS', '210'))
+    while time.monotonic() < deadline:
+        process_once()
+        time.sleep(1)
+
 
 if __name__ == '__main__': main()

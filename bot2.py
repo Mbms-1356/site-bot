@@ -21,7 +21,7 @@ if not TOKEN:
 if not TOKEN or ':' not in TOKEN:
     raise ValueError('Token not found!')
 
-bot = telebot.TeleBot(TOKEN, parse_mode='HTML')
+bot = telebot.TeleBot(TOKEN, parse_mode='HTML', threaded=True, num_threads=8)
 
 
 def send_audio_reply(chat_id, text):
@@ -49,6 +49,8 @@ INVITE_FILE = 'invites.json'
 CACHE_FILE = 'usdt_cache.json'
 BLOCK_FILE = 'blocklist.json'
 DL_DIR = 'dl'
+MEMBERSHIP_CACHE_TTL = 45
+MEMBERSHIP_CACHE = {}
 os.makedirs(DL_DIR, exist_ok=True)
 
 GH_TOKEN = os.environ.get('GH_TOKEN', '').strip()
@@ -304,10 +306,15 @@ def join_menu():
     m.add(types.InlineKeyboardButton('🔊 راهنمای صوتی', callback_data='guide_audio'))
     return m
 
-def is_free_member(uid):
+def is_free_member(uid, force=False):
+    cached = MEMBERSHIP_CACHE.get(uid)
+    if not force and cached and _t.monotonic() - cached[0] < MEMBERSHIP_CACHE_TTL:
+        return cached[1]
     try:
         member = bot.get_chat_member(FREE_CHANNEL, uid)
-        return member.status in ('creator', 'administrator', 'member')
+        result = member.status in ('creator', 'administrator', 'member')
+        MEMBERSHIP_CACHE[uid] = (_t.monotonic(), result)
+        return result
     except Exception:
         return False
 
@@ -724,13 +731,17 @@ def start(m):
 
 @bot.callback_query_handler(func=lambda c: True)
 def cb(c):
+    # Acknowledge before membership checks, GitHub reads, or external APIs.
+    try:
+        bot.answer_callback_query(c.id)
+    except Exception:
+        pass
     chat = c.message.chat.id
     uid = c.from_user.id
     d = c.data
     try:
         if c.message.chat.type == 'private' and not ensure_admin(uid) and d not in ('join_check', 'guide', 'guide_audio', 'about') and not is_free_member(uid):
             send_join_gate(chat)
-            bot.answer_callback_query(c.id, 'ابتدا عضو کانال فری شوید.')
             return
         if d.startswith('cap:'):
             target = int(d[4:])
@@ -742,9 +753,7 @@ def cb(c):
                     bot.restrict_chat_member(rec['chat'], target, can_send_messages=True, can_send_audios=True, can_send_documents=True, can_send_photos=True, can_send_videos=True, can_send_other_messages=True)
                 except Exception: pass
                 bot.send_message(rec['chat'], WELCOME_GROUP.format(first=rec.get('name', 'دوست')), reply_markup=group_menu())
-                bot.answer_callback_query(c.id, '✅ تأیید شد؛ خوش آمدید!')
                 return
-            bot.answer_callback_query(c.id)
             return
         if d == 'st':
             if c.message.chat.type in ('group', 'supergroup'):
@@ -752,7 +761,7 @@ def cb(c):
             else:
                 bot.send_message(chat, WELCOME_PRIV, reply_markup=build_menu())
         elif d == 'join_check':
-            if is_free_member(uid):
+            if is_free_member(uid, force=True):
                 bot.send_message(chat, '✅ عضویت شما تأیید شد. اکنون همه امکانات فعال است.', reply_markup=build_menu())
             else:
                 send_join_gate(chat)
@@ -836,7 +845,7 @@ def cb(c):
                         save_invites()
                     except Exception as e:
                         bot.send_message(chat, f"❌ خطا: <code>{html.escape(str(e)[:80])}</code>")
-                        bot.answer_callback_query(c.id); return
+                        return
                 bot.send_message(chat, f"🎁 <b>لینک دعوت شما:</b>\n<code>{rec['link']}</code>\n📊 {rec.get('count', 0)} از ۲")
         elif d == 'tr':
             bot.send_message(chat, '📊 (ادمین) /trade ورود استاپ تارگت')
@@ -850,9 +859,8 @@ def cb(c):
                 if x.get('id') == tid:
                     x['result'] = 'win' if d.startswith('w') else 'loss'
             save_trades()
-            bot.answer_callback_query(c.id, '✅ ثبت شد'); return
+            return
     except Exception: pass
-    bot.answer_callback_query(c.id)
 
 @bot.chat_member_handler(func=lambda cm: True)
 def on_member(cm):

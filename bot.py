@@ -19,7 +19,7 @@ if not TOKEN:
 if not TOKEN or ':' not in TOKEN:
     raise ValueError('Token not found!')
 
-bot = telebot.TeleBot(TOKEN, parse_mode='HTML')
+bot = telebot.TeleBot(TOKEN, parse_mode='HTML', threaded=True, num_threads=8)
 
 
 def send_audio_reply(chat_id, text):
@@ -42,6 +42,8 @@ DATA_FILE = 'trades.json'
 ADMIN_FILE = 'admin.json'
 GROUP_FILE = 'group_id.txt'
 DL_DIR = 'dl'
+MEMBERSHIP_CACHE_TTL = 45
+MEMBERSHIP_CACHE = {}
 os.makedirs(DL_DIR, exist_ok=True)
 
 ADMIN = None
@@ -162,10 +164,15 @@ def join_menu():
     m.add(types.InlineKeyboardButton('🔊 راهنمای صوتی', callback_data='guide_audio'))
     return m
 
-def is_free_member(uid):
+def is_free_member(uid, force=False):
+    cached = MEMBERSHIP_CACHE.get(uid)
+    if not force and cached and _t.monotonic() - cached[0] < MEMBERSHIP_CACHE_TTL:
+        return cached[1]
     try:
         member = bot.get_chat_member(FREE_CHANNEL, uid)
-        return member.status in ('creator', 'administrator', 'member')
+        result = member.status in ('creator', 'administrator', 'member')
+        MEMBERSHIP_CACHE[uid] = (_t.monotonic(), result)
+        return result
     except Exception:
         return False
 
@@ -443,18 +450,23 @@ def start(m):
 
 @bot.callback_query_handler(func=lambda c: True)
 def cb(c):
+    # Acknowledge immediately; membership checks and external APIs must not
+    # keep Telegram's loading spinner visible.
+    try:
+        bot.answer_callback_query(c.id)
+    except Exception:
+        pass
     chat = c.message.chat.id
     uid = c.from_user.id
     d = c.data
     try:
         if c.message.chat.type == 'private' and not ensure_admin(uid) and d not in ('join_check', 'guide', 'guide_audio', 'about') and not is_free_member(uid):
             send_join_gate(chat)
-            bot.answer_callback_query(c.id, 'ابتدا عضو کانال فری شوید.')
             return
         if d == 'st':
             bot.send_message(chat, WELCOME_PRIV, reply_markup=build_menu())
         elif d == 'join_check':
-            if is_free_member(uid):
+            if is_free_member(uid, force=True):
                 bot.send_message(chat, '✅ عضویت شما تأیید شد. اکنون همه امکانات فعال است.', reply_markup=build_menu())
             else:
                 send_join_gate(chat)
@@ -537,10 +549,8 @@ def cb(c):
             save_trades()
             try: bot.edit_message_reply_markup(chat, c.message.message_id)
             except Exception: pass
-            bot.answer_callback_query(c.id, '✅ نتیجه ثبت شد')
             return
     except Exception: pass
-    bot.answer_callback_query(c.id)
 
 @bot.message_handler(func=lambda m: True)
 def txt(m):

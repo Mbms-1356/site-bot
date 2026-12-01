@@ -7,7 +7,9 @@ jobs:
   sitebot:
     runs-on: ubuntu-latest
     env:
-      TOKEN: ${{ 8978486498:AAGHqmPi9FcL15tKCARHEejpW3h9ChQF0KA }}
+      # This nested legacy workflow is not discovered by GitHub Actions.
+      # Keep any future manual use secret-backed; never hardcode a bot token.
+      TOKEN: ${{ secrets.TOKEN_SITE_LEGACY }}
       GH_PAT: ${{ secrets.GH_PAT }}
     steps:
       - name: run

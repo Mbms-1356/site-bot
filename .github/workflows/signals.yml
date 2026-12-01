@@ -9,6 +9,9 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
     env:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TOKEN_SIGNALS }}
       GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -17,8 +20,13 @@ jobs:
       CHALLENGE_STATE_FILE: challenge_state_signals.json
     steps:
       - uses: actions/checkout@v4
+      - name: Cache Python packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-bots-v1-${{ hashFiles('requirements.txt') }}
       - name: deps
-        run: pip install pyTelegramBotAPI yt-dlp requests edge-tts
+        run: python3 -m pip install --cache-dir ~/.cache/pip pyTelegramBotAPI yt-dlp requests edge-tts
       - name: run bot
         run: |
           set +e
