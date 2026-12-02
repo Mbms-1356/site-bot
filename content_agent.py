@@ -740,7 +740,7 @@ def process_once():
     try:
         # Keep a short long-poll so a scheduled runner can receive new
         # messages promptly instead of checking Telegram only once per run.
-        updates = tg('getUpdates', {'offset': offset + 1, 'timeout': 15, 'allowed_updates': json.dumps(['message', 'callback_query', 'channel_post'])}).get('result', [])
+        updates = tg('getUpdates', {'offset': offset + 1, 'timeout': 3, 'allowed_updates': json.dumps(['message', 'callback_query', 'channel_post'])}).get('result', [])
     except Exception as exc:
         print('telegram-poll-failed:', str(exc)[:200])
         return
@@ -802,6 +802,10 @@ def process_once():
                 pass
             chat_id = callback.get('message', {}).get('chat', {}).get('id')
             data = callback.get('data', '')
+            # Give the admin visible feedback immediately; the selected report
+            # may still need GitHub/Drive/RSS work below.
+            if data not in ('main', 'help', 'commands', 'intake-text', 'intake-image', 'intake-video', 'intake-audio', 'intake-document'):
+                tg_send(chat_id, '⏳ درخواست دریافت شد؛ پاسخ در حال آماده‌سازی است...')
             if data == 'quality-panel':
                 tg_send(chat_id, quality_report(load_index(lambda path: gh_text(path, SITE_REPO))), QUALITY_MENU)
             elif data == 'quality-blocked':
@@ -1063,7 +1067,7 @@ def process_once():
 
 def main():
     """Poll for the duration of one Actions slot, then exit cleanly."""
-    deadline = time.monotonic() + int(os.environ.get('CONTENT_RUN_SECONDS', '210'))
+    deadline = time.monotonic() + int(os.environ.get('CONTENT_RUN_SECONDS', '290'))
     while time.monotonic() < deadline:
         process_once()
         time.sleep(1)

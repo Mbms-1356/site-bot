@@ -746,6 +746,8 @@ def cb(c):
         if c.message.chat.type == 'private' and not ensure_admin(uid) and d not in ('join_check', 'guide', 'guide_audio', 'about') and not is_free_member(uid):
             send_join_gate(chat)
             return
+        if d in {'gold', 'usdt', 'news', 'sessions', 'challenge', 'challenge_progress', 'guide_audio', 'faq_audio', 'invite'}:
+            bot.send_message(chat, '⏳ درخواست دریافت شد؛ پاسخ در حال آماده‌سازی است...')
         if d.startswith('cap:'):
             target = int(d[4:])
             if uid == target and target in CAPTCHA:

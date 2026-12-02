@@ -40,7 +40,7 @@ jobs:
       - name: Process Base channel content
         run: |
           set +e
-          timeout 240 python3 content_agent.py
+          timeout 290 python3 content_agent.py
           code=$?
           if [ "$code" -ne 0 ] && [ "$code" -ne 124 ]; then
             exit "$code"
