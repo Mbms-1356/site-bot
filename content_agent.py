@@ -730,20 +730,23 @@ def handle_post(post):
     return 'preview-ready:' + slug + (':audio' if audio else ':text-only') + ':awaiting-approval'
 
 
-def process_once():
+def process_once(updates_override=None):
     st = state_load(); offset = int(st.get('offset', 0))
-    try:
-        identity = tg('getMe').get('result', {})
-        print('telegram-identity:', identity.get('username', ''), identity.get('id', ''))
-    except Exception as exc:
-        print('telegram-identity-failed:', str(exc)[:180])
-    try:
-        # Keep a short long-poll so a scheduled runner can receive new
-        # messages promptly instead of checking Telegram only once per run.
-        updates = tg('getUpdates', {'offset': offset + 1, 'timeout': 3, 'allowed_updates': json.dumps(['message', 'callback_query', 'channel_post'])}).get('result', [])
-    except Exception as exc:
-        print('telegram-poll-failed:', str(exc)[:200])
-        return
+    if updates_override is None:
+        try:
+            identity = tg('getMe').get('result', {})
+            print('telegram-identity:', identity.get('username', ''), identity.get('id', ''))
+        except Exception as exc:
+            print('telegram-identity-failed:', str(exc)[:180])
+        try:
+            # Keep a short long-poll so a scheduled runner can receive new
+            # messages promptly instead of checking Telegram only once per run.
+            updates = tg('getUpdates', {'offset': offset + 1, 'timeout': 3, 'allowed_updates': json.dumps(['message', 'callback_query', 'channel_post'])}).get('result', [])
+        except Exception as exc:
+            print('telegram-poll-failed:', str(exc)[:200])
+            return
+    else:
+        updates = list(updates_override or [])
     results = []
     for u in sorted(updates, key=update_priority):
         st['offset'] = max(int(st.get('offset', 0)), int(u.get('update_id', 0)))

@@ -1,2 +1,12 @@
 pyTelegramBotAPI
 flask
+gunicorn
+requests
+yt-dlp
+edge-tts
+pypdf
+Pillow
+PyJWT
+cryptography
+google-api-python-client
+google-auth
