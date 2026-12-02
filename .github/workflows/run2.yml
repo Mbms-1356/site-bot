@@ -30,7 +30,7 @@ jobs:
       - name: run bot2
         run: |
           set +e
-          timeout 240 python3 bot2.py
+          timeout 290 python3 bot2.py
           code=$?
           if [ "$code" -ne 0 ] && [ "$code" -ne 124 ]; then
             exit "$code"

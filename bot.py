@@ -1,4 +1,4 @@
-import os, json, threading, time as _t, re, urllib.request, ssl
+import os, json, threading, time as _t, re, urllib.request, ssl, logging
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import telebot
@@ -8,6 +8,9 @@ import requests
 from challenge_engine import get_daily, answer as answer_challenge, profile as challenge_profile, report as challenge_report
 from assistant_engine import answer_question, record_unanswered
 from assistant_tts import synthesize_fa
+
+logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+log = logging.getLogger('forexin-signals')
 
 TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '').strip()
 if not TOKEN:
@@ -550,7 +553,12 @@ def cb(c):
             try: bot.edit_message_reply_markup(chat, c.message.message_id)
             except Exception: pass
             return
-    except Exception: pass
+    except Exception as exc:
+        log.exception('callback failed data=%r chat=%r', d, chat)
+        try:
+            bot.send_message(chat, '⚠️ این گزینه موقتاً با خطا روبه‌رو شد. لطفاً دوباره بزنید.')
+        except Exception:
+            log.exception('could not send callback error message')
 
 @bot.message_handler(func=lambda m: True)
 def txt(m):
@@ -672,6 +680,7 @@ if __name__ == '__main__':
     print('🚀 Bot started in polling mode')
     while True:
         try:
-            bot.infinity_polling()
+            bot.infinity_polling(allowed_updates=['message', 'callback_query', 'chat_member'])
         except Exception:
+            log.exception('polling stopped; restarting in 5 seconds')
             _t.sleep(5)

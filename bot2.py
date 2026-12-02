@@ -1,4 +1,4 @@
-import os, json, threading, time as _t, re, urllib.request, urllib.parse, ssl, html, base64
+import os, json, threading, time as _t, re, urllib.request, urllib.parse, ssl, html, base64, logging
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import telebot
@@ -8,6 +8,9 @@ import requests
 from challenge_engine import get_daily, answer as answer_challenge, profile as challenge_profile, report as challenge_report
 from assistant_engine import answer_question, record_unanswered
 from assistant_tts import synthesize_fa
+
+logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+log = logging.getLogger('forexin-site')
 
 TOKEN = (os.environ.get('TELEGRAM_SITE_BOT_TOKEN', '').strip()
          or os.environ.get('TOKEN_SITE', '').strip()
@@ -860,7 +863,12 @@ def cb(c):
                     x['result'] = 'win' if d.startswith('w') else 'loss'
             save_trades()
             return
-    except Exception: pass
+    except Exception as exc:
+        log.exception('callback failed data=%r chat=%r', d, chat)
+        try:
+            bot.send_message(chat, '⚠️ این گزینه موقتاً با خطا روبه‌رو شد. لطفاً دوباره بزنید.')
+        except Exception:
+            log.exception('could not send callback error message')
 
 @bot.chat_member_handler(func=lambda cm: True)
 def on_member(cm):
