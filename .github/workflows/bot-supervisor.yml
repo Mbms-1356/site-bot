@@ -21,7 +21,7 @@ jobs:
     steps:
       - name: Ensure Telegram workers are running
         env:
-          GH_TOKEN: ${{ secrets.GH_PAT }}
+          GH_TOKEN: ${{ github.token }}
           EVENT_WORKFLOW: ${{ github.event.workflow_run.name }}
         run: |
           set -euo pipefail
