@@ -10,6 +10,7 @@ on:
 
 permissions:
   actions: write
+  contents: read
 
 concurrency:
   group: bot-supervisor-single
@@ -23,9 +24,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_WORKFLOW: ${{ github.event.workflow_run.name }}
+          EVENT_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          ALERT_TOKEN: ${{ secrets.TOKEN_CONTENT_AGENT }}
+          ALERT_CHAT_ID: ${{ secrets.CONTENT_ADMIN_CHAT_ID }}
         run: |
           set -euo pipefail
           repo="${{ github.repository }}"
+
+          send_alert() {
+            local text="$1"
+            if [[ -z "${ALERT_TOKEN}" || -z "${ALERT_CHAT_ID}" ]]; then
+              echo 'Telegram alert skipped: monitoring secrets are not configured'
+              return 0
+            fi
+            payload=$(jq -nc --arg chat "${ALERT_CHAT_ID}" --arg message "${text}" \
+              '{chat_id:$chat,text:$message,disable_web_page_preview:true}')
+            curl -fsS --max-time 20 \
+              -X POST "https://api.telegram.org/bot${ALERT_TOKEN}/sendMessage" \
+              -H 'Content-Type: application/json' -d "${payload}" >/dev/null \
+              || echo 'Telegram alert delivery failed; monitoring continues'
+          }
 
           if [[ -n "${EVENT_WORKFLOW}" ]]; then
             workflows=("${EVENT_WORKFLOW}")
@@ -39,7 +57,15 @@ jobs:
             if [[ "$active" == "0" && "$queued" == "0" ]]; then
               echo "Starting $workflow"
               gh workflow run "$workflow.yml" --repo "$repo" --ref main
+              if [[ -n "${EVENT_CONCLUSION}" && "${EVENT_CONCLUSION}" != "success" ]]; then
+                send_alert "$(printf '⚠️ هشدار Forexin\n\nWorkflow «%s» با وضعیت «%s» پایان یافت و اجرای جایگزین به‌صورت خودکار آغاز شد.\n\nزمان: %s' "$workflow" "$EVENT_CONCLUSION" "$(date -u '+%Y-%m-%d %H:%M UTC')")"
+              else
+                send_alert "$(printf '🔄 اطلاع مانیتورینگ Forexin\n\nWorkflow «%s» فعال نبود و ناظر اجرای جدید را آغاز کرد.\n\nزمان: %s' "$workflow" "$(date -u '+%Y-%m-%d %H:%M UTC')")"
+              fi
             else
               echo "$workflow already active or queued (active=$active queued=$queued)"
+              if [[ "${EVENT_WORKFLOW}" == "$workflow" && -n "${EVENT_CONCLUSION}" && "${EVENT_CONCLUSION}" != "success" ]]; then
+                send_alert "$(printf '⚠️ هشدار Forexin\n\nWorkflow «%s» با وضعیت «%s» پایان یافت؛ اجرای دیگری از آن هم‌اکنون فعال یا در صف است.\n\nزمان: %s' "$workflow" "$EVENT_CONCLUSION" "$(date -u '+%Y-%m-%d %H:%M UTC')")"
+              fi
             fi
           done
