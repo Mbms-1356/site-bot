@@ -82,6 +82,10 @@ def main():
     content = load_json(CONTENT_PATH, {})
     state = load_json(STATE_PATH, {})
     now = datetime.now(TEHRAN)
+    # Forex session notifications are paused on Saturday and Sunday.
+    if now.weekday() >= 5:
+        print('weekend: session publishing paused')
+        return
     published = []
     # GitHub schedules can be delayed; allow a short delivery window and deduplicate by local event date.
     for key, label, event_time in event_instances(now):

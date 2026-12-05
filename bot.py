@@ -648,6 +648,8 @@ def notifier():
             if key != last:
                 last = key
                 hm = (now.hour, now.minute)
+                weekday = now.weekday()  # Monday=0 ... Sunday=6
+                weekend = weekday >= 5
                 if hm == (8, 0) and now.strftime('%Y-%m-%d') != last_cal_day:
                     last_cal_day = now.strftime('%Y-%m-%d')
                     n = news_today()
@@ -659,9 +661,10 @@ def notifier():
                     last_quote_day = now.strftime('%Y-%m-%d')
                     q = QUOTES[now.timetuple().tm_yday % len(QUOTES)]
                     post_all(f"🌟 <b>جملهٔ روز:</b>\n\n💡 {q}\n\n🤖 Forexin Bot")
-                if hm == (9, 30):
+                # Session notifications are paused on Saturday and Sunday.
+                if not weekend and hm == (9, 30):
                     post_all('🟠 <b>سشن فرانکفورت باز شد!</b>')
-                if hm == (10, 30):
+                if not weekend and hm == (10, 30):
                     post_all('🟢 <b>سشن لندن باز شد!</b>\nحجم و نوسان واقعی بازار شروع شد.')
                 if hm == (15, 0) and now.strftime('%Y-%m-%d') != last_news_day:
                     last_news_day = now.strftime('%Y-%m-%d')
@@ -669,9 +672,9 @@ def notifier():
                     if now.weekday() == 4 and now.day <= 7:
                         msg += '\n\n⚠️ <b>جمعهٔ اول ماه — روز NFP!</b> نوسان شدید، مراقب باشید!'
                     post_all(msg)
-                if hm == (15, 30):
+                if not weekend and hm == (15, 30):
                     post_all('🟢 <b>سشن نیویورک باز شد!</b>')
-                if hm == (19, 30):
+                if not weekend and hm == (19, 30):
                     post_all('🔴 <b>سشن لندن بسته شد</b> — نیویورک ادامه دارد.')
         except Exception: pass
         _t.sleep(20)
