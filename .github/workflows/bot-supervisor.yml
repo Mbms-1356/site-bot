@@ -25,7 +25,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_WORKFLOW: ${{ github.event.workflow_run.name }}
           EVENT_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-          ALERT_TOKEN: ${{ secrets.TOKEN_CONTENT_AGENT }}
+          ALERT_TOKEN: ${{ secrets.TOKEN_SIGNALS }}
           ALERT_CHAT_ID: ${{ secrets.CONTENT_ADMIN_CHAT_ID }}
         run: |
           set -euo pipefail
@@ -33,11 +33,12 @@ jobs:
 
           send_alert() {
             local text="$1"
-            if [[ -z "${ALERT_TOKEN}" || -z "${ALERT_CHAT_ID}" ]]; then
-              echo 'Telegram alert skipped: monitoring secrets are not configured'
+            local chat_id="${ALERT_CHAT_ID:-227491135}"
+            if [[ -z "${ALERT_TOKEN}" ]]; then
+              echo 'Telegram alert skipped: TOKEN_SIGNALS is not configured'
               return 0
             fi
-            payload=$(jq -nc --arg chat "${ALERT_CHAT_ID}" --arg message "${text}" \
+            payload=$(jq -nc --arg chat "${chat_id}" --arg message "${text}" \
               '{chat_id:$chat,text:$message,disable_web_page_preview:true}')
             curl -fsS --max-time 20 \
               -X POST "https://api.telegram.org/bot${ALERT_TOKEN}/sendMessage" \
