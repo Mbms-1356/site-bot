@@ -1,0 +1,45 @@
+name: bot-supervisor
+
+on:
+  workflow_run:
+    workflows: [signals, run2, content-agent]
+    types: [completed]
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+concurrency:
+  group: bot-supervisor-single
+  cancel-in-progress: false
+
+jobs:
+  keep-bots-running:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ensure Telegram workers are running
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          EVENT_WORKFLOW: ${{ github.event.workflow_run.name }}
+        run: |
+          set -euo pipefail
+          repo="${{ github.repository }}"
+
+          if [[ -n "${EVENT_WORKFLOW}" ]]; then
+            workflows=("${EVENT_WORKFLOW}")
+          else
+            workflows=(signals run2 content-agent)
+          fi
+
+          for workflow in "${workflows[@]}"; do
+            active=$(gh run list --repo "$repo" --workflow "$workflow" --status in_progress --json databaseId --jq 'length')
+            queued=$(gh run list --repo "$repo" --workflow "$workflow" --status queued --json databaseId --jq 'length')
+            if [[ "$active" == "0" && "$queued" == "0" ]]; then
+              echo "Starting $workflow"
+              gh workflow run "$workflow.yml" --repo "$repo" --ref main
+            else
+              echo "$workflow already active or queued (active=$active queued=$queued)"
+            fi
+          done

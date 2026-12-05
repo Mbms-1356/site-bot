@@ -1,11 +1,9 @@
 name: run2
 on:
-  schedule:
-    - cron: '*/5 * * * *'
   workflow_dispatch:
 concurrency:
   group: run2-single
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   run:
     runs-on: ubuntu-latest

@@ -1,13 +1,11 @@
 name: content-agent
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '*/5 * * * *'
 permissions:
   contents: write
 concurrency:
   group: content-agent-single
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   publish-content:
     runs-on: ubuntu-latest
