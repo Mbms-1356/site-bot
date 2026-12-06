@@ -1,4 +1,4 @@
-import base64, html, io, json, os, re, subprocess, tempfile, time, urllib.parse, urllib.request
+import base64, html, io, json, os, re, subprocess, tempfile, threading, time, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from content_package import make_package, score_package
@@ -12,6 +12,7 @@ from analytics_agent import build_report as build_analytics_report
 from github_app_auth import readiness as github_app_readiness, github_token
 from reel_renderer import render_image_reel
 from brand_config import brand_links
+from health_check import run_checks, format_report
 
 TOKEN = os.environ.get('TOKEN_CONTENT_AGENT', '').strip()
 PAT = github_token()
@@ -363,7 +364,13 @@ def record_failure(st, update_id, error):
 
 def health_report(st):
     drive = drive_archive.status()
-    return ('🩺 سلامت کارخانه محتوا\n\n'
+    external = run_checks()
+    report, failures, critical_failures = format_report(external)
+    degraded = [x for x in failures if x not in critical_failures]
+    return (report + '\n\n'
+            f"وضعیت بحرانی: {'❌ ' + ', '.join(critical_failures) if critical_failures else '✅ ندارد'}\n"
+            f"وضعیت ناپایدار بیرونی: {'⚠️ ' + ', '.join(degraded) if degraded else '✅ ندارد'}\n\n"
+            'جزئیات کارخانه محتوا:\n'
             f"Telegram token: {'✅' if TOKEN else '❌'}\n"
             f"GitHub token: {'✅' if PAT else '❌'}\n"
             f"LLM key: {'✅' if OPENROUTER else '⚠️ ندارد'}\n"
@@ -376,15 +383,17 @@ def health_report(st):
 
 def quality_report(index):
     total = len(index)
-    drafts = sum(1 for x in index if x.get('status') == 'draft')
+    drafts = sum(1 for x in index if x.get('status') in ('draft', 'draft_ready', 'waiting_for_approval'))
     approved = sum(1 for x in index if x.get('status') in ('approved', 'published'))
     rejected = sum(1 for x in index if x.get('status') == 'rejected')
+    failed = sum(1 for x in index if x.get('status') == 'failed')
     low = [x for x in index if int(x.get('score') or 0) < 90]
     return ('🧪 پنل کنترل کیفیت\n\n'
             f'کل بسته‌ها: {total}\n'
             f'نیازمند بررسی: {drafts}\n'
             f'تأییدشده/منتشرشده: {approved}\n'
             f'ردشده: {rejected}\n'
+            f'خطادار: {failed}\n'
             f'امتیاز زیر ۹۰: {len(low)}\n\n'
             'قواعد اجباری: هشدار ریسک، نبود تضمین سود، نبود سیگنال قطعی، منبع مشخص و بررسی انسانی.\n'
             'هیچ بسته‌ای بدون عبور از Quality Gate و تأیید مدیر منتشر نمی‌شود.')
@@ -886,7 +895,11 @@ def process_once(updates_override=None):
                                   f"Credential: {'✅ تنظیم شده' if drive['credentials_configured'] else '❌ تنظیم نشده'}\n\n"
                                   'تا زمان تکمیل Credential، ذخیره‌سازی GitHub بدون وقفه ادامه دارد.'), CONTROL_MENU)
             elif data == 'health':
-                tg_send(chat_id, health_report(st), CONTROL_MENU)
+                tg_send(chat_id, '⏱ بررسی سلامت سایت و سرویس‌ها شروع شد؛ نتیجه تا چند لحظه دیگر ارسال می‌شود.', CONTROL_MENU)
+                threading.Thread(
+                    target=lambda: tg_send(chat_id, health_report(st), CONTROL_MENU),
+                    name='health-check-report', daemon=True
+                ).start()
             elif data == 'errors':
                 failures = st.get('failures', [])
                 if not failures:
