@@ -70,6 +70,12 @@ class BotContractTests(unittest.TestCase):
             self.assertEqual(len(sent), 1)
             self.assertIn('جمله تأکیدی', sent[0])
             self.assertIn('حکمت آموزشی', sent[0])
+            event_keys = [row[0] for row in session_publisher.EVENTS]
+            self.assertIn('newyork_stocks_open', event_keys)
+            stock_events = list(session_publisher.event_instances(
+                datetime(2026, 12, 7, 15, 0, tzinfo=session_publisher.TEHRAN)))
+            stock = next(item for item in stock_events if item[0] == 'newyork_stocks_open')
+            self.assertEqual(stock[2].strftime('%H:%M'), '18:00')
         finally:
             session_publisher.send_message = original_send
 

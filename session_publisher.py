@@ -20,6 +20,7 @@ EVENTS = [
     ('frankfurt_open', '🇩🇪 بازشدن فرانکفورت', 'Europe/Berlin', 8, 0),
     ('london_open', '🇬🇧 بازشدن لندن', 'Europe/London', 8, 0),
     ('newyork_open', '🇺🇸 بازشدن نیویورک و شروع هم‌پوشانی لندن–نیویورک', 'America/New_York', 8, 0),
+    ('newyork_stocks_open', '📈 بازشدن بورس نیویورک (NYSE/Nasdaq)', 'America/New_York', 9, 30),
     ('london_close', '🇬🇧 بسته‌شدن لندن', 'Europe/London', 17, 0),
 ]
 

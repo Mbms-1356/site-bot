@@ -220,6 +220,7 @@ SESSION_EVENTS = [
     ('frankfurt_open', '🇩🇪 بازشدن فرانکفورت', 'Europe/Berlin', 8, 0),
     ('london_open', '🇬🇧 بازشدن لندن', 'Europe/London', 8, 0),
     ('newyork_open', '🇺🇸 بازشدن نیویورک و شروع هم‌پوشانی لندن–نیویورک', 'America/New_York', 8, 0),
+    ('newyork_stocks_open', '📈 بازشدن بورس نیویورک (NYSE/Nasdaq)', 'America/New_York', 9, 30),
     ('london_close', '🇬🇧 بسته‌شدن لندن', 'Europe/London', 17, 0),
 ]
 
@@ -232,6 +233,7 @@ def sessions_status():
         ('فرانکفورت', 'Europe/Berlin', 8, 16),
         ('لندن', 'Europe/London', 8, 17),
         ('نیویورک', 'America/New_York', 8, 17),
+        ('بورس نیویورک', 'America/New_York', 9.5, 16),
     ]:
         local = now.astimezone(ZoneInfo(zone))
         if start <= local.hour + local.minute / 60 < end:
@@ -245,9 +247,10 @@ def sessions_status():
             if tehran_dt >= now:
                 upcoming.append((tehran_dt, label))
     upcoming.sort(key=lambda x: x[0])
-    next_line = '⏳ رویداد بعدی: ' + upcoming[0][1] + '، ساعت ' + upcoming[0][0].strftime('%H:%M') if upcoming else '⏳ رویداد بعدی نامشخص است.'
+    schedule = ('\n'.join('• ' + label + ' — ' + event_time.strftime('%H:%M') for event_time, label in upcoming[:5])
+                if upcoming else 'فعلاً رویداد زمان‌بندی‌شده‌ای باقی نمانده است.')
     active_line = '، '.join(active) if active else 'هیچ سشن اصلی در این لحظه فعال نیست.'
-    return '🕒 <b>وضعیت سشن‌های بازار</b>\n\n✅ سشن فعال: ' + active_line + '\n' + next_line + '\n\n⚠️ زمان‌ها به وقت ایران هستند؛ این بخش اطلاع‌رسانی آموزشی است و سیگنال خرید یا فروش نیست.'
+    return '🕒 <b>وضعیت سشن‌های بازار</b>\n\n✅ سشن فعال: ' + active_line + '\n\n📅 <b>رویدادهای بعدی به وقت تهران:</b>\n' + schedule + '\n\n⚠️ زمان‌ها به وقت ایران هستند؛ این بخش اطلاع‌رسانی آموزشی است و سیگنال خرید یا فروش نیست.'
 
 def challenge_prompt(q):
     markup = types.InlineKeyboardMarkup(row_width=1)

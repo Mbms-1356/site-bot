@@ -1,6 +1,8 @@
 name: content-agent
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '*/5 * * * *'
 permissions:
   contents: write
 concurrency:
@@ -9,7 +11,7 @@ concurrency:
 jobs:
   publish-content:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     env:
       TOKEN_CONTENT_AGENT: ${{ secrets.TOKEN_CONTENT_AGENT }}
       GH_PAT: ${{ secrets.GH_PAT }}
@@ -38,7 +40,7 @@ jobs:
       - name: Process Base channel content
         run: |
           set +e
-          timeout 290 python3 content_agent.py
+          timeout 390 python3 content_agent.py
           code=$?
           if [ "$code" -ne 0 ] && [ "$code" -ne 124 ]; then
             exit "$code"
