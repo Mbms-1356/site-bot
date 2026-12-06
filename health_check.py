@@ -63,19 +63,28 @@ def format_report(results):
               'telegram': 'Telegram', 'nobitex': 'Nobitex'}
     lines = ['🩺 گزارش سلامت Forexin', '']
     failures = []
+    critical_failures = []
+    critical = {'site', 'chart', 'sitemap', 'github_api', 'telegram'}
     for key, result in results.items():
         state = '✅ سالم' if result.get('ok') is True else ('⏭ رد شد' if result.get('skipped') else '❌ مشکل')
         lines.append(f"{state} {labels[key]} — {result.get('ms', '?')}ms")
         if result.get('ok') is False:
             failures.append(key)
+            if key in critical:
+                critical_failures.append(key)
     lines.extend(['', 'بروزرسانی: ' + time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())])
-    return '\n'.join(lines), failures
+    return '\n'.join(lines), failures, critical_failures
 
 
 if __name__ == '__main__':
     checks = run_checks()
-    report, failures = format_report(checks)
-    print(json.dumps({'checks': checks, 'failures': failures, 'report': report}, ensure_ascii=False, indent=2))
+    report, failures, critical_failures = format_report(checks)
+    print(json.dumps({'checks': checks, 'failures': failures,
+                      'critical_failures': critical_failures, 'report': report},
+                     ensure_ascii=False, indent=2))
     if failures and os.getenv('HEALTH_ALERT', '1') == '1':
         send_alert(report)
-    sys.exit(1 if failures else 0)
+    # External market APIs can be temporarily unreachable; report them but do
+    # not make the entire monitoring workflow fail. Core availability failures
+    # still produce a failed Workflow for dependable alerting.
+    sys.exit(1 if critical_failures else 0)
