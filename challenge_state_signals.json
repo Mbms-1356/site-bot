@@ -3,12 +3,18 @@
     "227491135": {
       "points": 10,
       "streak": 1,
-      "last_date": "2026-11-17",
+      "last_date": "2026-12-06",
       "history": {
         "2026-11-17": {
           "id": "lit_009",
           "answer": 0,
           "correct": true,
+          "answered": true
+        },
+        "2026-12-06": {
+          "id": "session_2026_12_003",
+          "answer": 1,
+          "correct": false,
           "answered": true
         }
       },
