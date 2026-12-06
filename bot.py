@@ -457,19 +457,24 @@ def start(m):
 
 @bot.callback_query_handler(func=lambda c: True)
 def cb(c):
-    # Acknowledge immediately; membership checks and external APIs must not
-    # keep Telegram's loading spinner visible.
+    """Acknowledge the click immediately; do slow work outside the polling thread."""
     try:
         bot.answer_callback_query(c.id)
     except Exception:
         pass
+    if c.data in {'gold', 'usdt', 'news', 'sessions', 'challenge', 'challenge_progress', 'guide_audio', 'faq_audio'}:
+        try:
+            bot.send_message(c.message.chat.id, '⏳ درخواست دریافت شد؛ پاسخ در حال آماده‌سازی است...')
+        except Exception:
+            pass
+    threading.Thread(target=_handle_callback, args=(c,), name='callback-job', daemon=True).start()
+
+
+def _handle_callback(c):
     chat = c.message.chat.id
     uid = c.from_user.id
     d = c.data
     try:
-        # Give immediate feedback before membership checks or external APIs.
-        if d in {'gold', 'usdt', 'news', 'sessions', 'challenge', 'challenge_progress', 'guide_audio', 'faq_audio'}:
-            bot.send_message(chat, '⏳ درخواست دریافت شد؛ پاسخ در حال آماده‌سازی است...')
         if c.message.chat.type == 'private' and not ensure_admin(uid) and d not in ('join_check', 'guide', 'guide_audio', 'about') and not is_free_member(uid):
             send_join_gate(chat)
             return
