@@ -1,9 +1,10 @@
 import re
 import unittest
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SITE = Path('/tmp/github-audit/forexin-site')
+SITE = Path(os.environ.get('FOREXIN_SITE_PATH', '/tmp/github-audit/forexin-site'))
 
 
 class BotContractTests(unittest.TestCase):

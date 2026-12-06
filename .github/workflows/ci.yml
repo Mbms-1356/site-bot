@@ -16,7 +16,16 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout site for integration contracts
+        uses: actions/checkout@v4
+        with:
+          repository: Mbms-1356/forexin-site-
+          path: site
+          ref: main
+          fetch-depth: 1
       - name: Compile Python modules
         run: python3 -m py_compile content_control.py health_check.py content_agent.py quality_gate.py reel_renderer.py
       - name: Run bot and site contract tests
+        env:
+          FOREXIN_SITE_PATH: site
         run: python3 -m unittest discover -s tests -v
