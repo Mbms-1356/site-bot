@@ -43,6 +43,14 @@ class BotContractTests(unittest.TestCase):
             for callback in ('gold', 'usdt', 'sessions', 'guide', 'guide_audio', 'assistant'):
                 self.assertIn(f"callback_data='{callback}'", source, filename)
 
+    def test_callback_feedback_precedes_membership_api(self):
+        for filename in ('bot.py', 'bot2.py'):
+            source = self.read(filename)
+            handler = source[source.index('def cb(c):'):]
+            feedback = handler.index('درخواست دریافت شد')
+            membership = handler.index('is_free_member(uid)')
+            self.assertLess(feedback, membership, filename)
+
     def test_assistant_ignores_unapproved_knowledge(self):
         import assistant_engine
 

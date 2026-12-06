@@ -29,6 +29,7 @@ SELF_REPO = os.environ.get('GITHUB_REPOSITORY', 'Mbms-1356/site-bot')
 BASE_NAMES = {'forexin_turkaslani_base', 'forexinturkaslanibase'}
 STATE_PATH = 'content-agent-state.json'
 API = 'https://api.telegram.org/bot' + TOKEN
+PRIVATE_INTAKE_LOCK = threading.Lock()
 
 
 def http(url, data=None, headers=None, timeout=60, method=None):
@@ -787,23 +788,30 @@ def process_once(updates_override=None):
                         tg_send(msg['chat']['id'], '📝 هنوز بسته محتوایی ثبت نشده است.')
                 results.append('private-control')
                 continue
-            try:
-                handled_private = process_private_upload(msg, st, file_bytes, transcribe, make_article, lambda path: gh_text(path, SITE_REPO),
-                                      lambda path, value, message: put_json(path, value, message, SITE_REPO),
-                                      tg_send, MAIN_MENU,
-                                      lambda path, data, message: gh_put(path, data, message, SITE_REPO, binary=True),
-                                      vision_analyze,
-                                      lambda path, data, category: drive_archive.upload_bytes(path, data, {
-                                          'image': 'image/jpeg', 'audio': 'audio/mpeg', 'video': 'video/mp4'
-                                      }.get(category, 'application/octet-stream')),
-                                      drive_archive.upload_json, make_audio, render_image_reel, tg_upload, preview_package)
-            except Exception as exc:
-                record_failure(st, u.get('update_id'), exc)
-                tg_send(msg['chat']['id'], '⚠️ پردازش این فایل ناموفق شد و خطا برای بررسی ثبت شد. لطفاً دوباره ارسال کنید.', MAIN_MENU)
-                handled_private = True
-            if handled_private:
-                results.append('private-intake')
-                continue
+            chat_id = msg['chat']['id']
+            tg_send(chat_id, '⏳ دریافت شد؛ پردازش در صف امن شروع می‌شود و پاسخ نهایی همین‌جا ارسال خواهد شد.', MAIN_MENU)
+
+            def run_private_intake(update=msg, update_id=u.get('update_id')):
+                # Serialize GitHub/Drive writes while keeping Telegram polling free.
+                with PRIVATE_INTAKE_LOCK:
+                    try:
+                        process_private_upload(update, st, file_bytes, transcribe, make_article,
+                            lambda path: gh_text(path, SITE_REPO),
+                            lambda path, value, message: put_json(path, value, message, SITE_REPO),
+                            tg_send, MAIN_MENU,
+                            lambda path, data, message: gh_put(path, data, message, SITE_REPO, binary=True),
+                            vision_analyze,
+                            lambda path, data, category: drive_archive.upload_bytes(path, data, {
+                                'image': 'image/jpeg', 'audio': 'audio/mpeg', 'video': 'video/mp4'
+                            }.get(category, 'application/octet-stream')),
+                            drive_archive.upload_json, make_audio, render_image_reel, tg_upload, preview_package)
+                    except Exception as exc:
+                        record_failure(st, update_id, exc)
+                        tg_send(update['chat']['id'], '⚠️ پردازش ناموفق شد و خطا برای بررسی ثبت شد. لطفاً دوباره ارسال کنید.', MAIN_MENU)
+
+            threading.Thread(target=run_private_intake, name='private-content-intake', daemon=True).start()
+            results.append('private-intake-queued')
+            continue
         callback = u.get('callback_query')
         if callback:
             # Stop Telegram's loading spinner immediately, before any GitHub
