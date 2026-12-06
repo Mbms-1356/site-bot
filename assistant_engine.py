@@ -84,7 +84,11 @@ def answer_question(text):
                      'question': item.get('question', ''), 'explanation': item.get('answer', ''),
                      'tip': 'پاسخ از FAQ تأییدشده استخراج شده است.', 'related_url': item.get('url', '')})
     for item in _knowledge():
-        if not item.get('safe_for_assistant'):
+        # The safety flag is defense-in-depth, not an approval mechanism.  A
+        # draft or rejected package must never become an assistant source even
+        # if an old or malformed index accidentally carries safe_for_assistant.
+        if (not item.get('safe_for_assistant') or
+                item.get('status') not in ('approved', 'published')):
             continue
         rows.append({'id': item.get('id'), '_archive': True, 'category': item.get('category', 'آموزش آرشیو'),
                      'question': item.get('title', ''), 'explanation': item.get('text', ''),

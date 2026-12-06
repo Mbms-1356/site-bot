@@ -43,6 +43,35 @@ class BotContractTests(unittest.TestCase):
             for callback in ('gold', 'usdt', 'sessions', 'guide', 'guide_audio', 'assistant'):
                 self.assertIn(f"callback_data='{callback}'", source, filename)
 
+    def test_assistant_ignores_unapproved_knowledge(self):
+        import assistant_engine
+
+        original_questions = assistant_engine._questions
+        original_faq = assistant_engine._active_faq
+        original_cache = assistant_engine._KNOWLEDGE_CACHE.copy()
+        try:
+            assistant_engine._questions = lambda: []
+            assistant_engine._active_faq = lambda: []
+            assistant_engine._KNOWLEDGE_CACHE = {
+                'at': 10**12,
+                'rows': [
+                    {'id': 'draft', 'title': 'موضوع پیش‌نویس', 'status': 'draft',
+                     'safe_for_assistant': True, 'text': 'پاسخ پیش‌نویس محرمانه',
+                     'keywords': ['پیش‌نویس']},
+                    {'id': 'approved', 'title': 'مدیریت ریسک تأییدشده', 'status': 'approved',
+                     'safe_for_assistant': True, 'text': 'ریسک را پیش از معامله مشخص کنید.',
+                     'keywords': ['ریسک']},
+                ],
+            }
+            result = assistant_engine.answer_question('مدیریت ریسک')
+            self.assertTrue(result['matched'])
+            self.assertEqual(result['id'], 'approved')
+            self.assertNotIn('پیش‌نویس محرمانه', result.get('answer', ''))
+        finally:
+            assistant_engine._questions = original_questions
+            assistant_engine._active_faq = original_faq
+            assistant_engine._KNOWLEDGE_CACHE = original_cache
+
 
 class SiteContractTests(unittest.TestCase):
     def test_site_files_and_navigation(self):
