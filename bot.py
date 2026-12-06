@@ -642,33 +642,11 @@ def txt(m):
         return
 
 def notifier():
-    last = ''
-    last_news_day = ''
-    last_cal_day = ''
+    # Channel-wide sessions and calendar news are published by session_publisher.py.
+    # Keeping this worker free of exact-minute broadcasts prevents duplicates and
+    # avoids missed sends when a short GitHub Actions worker starts late.
     while True:
-        try:
-            now = tehran_now()
-            key = now.strftime('%Y-%m-%d %H:%M')
-            if key != last:
-                last = key
-                hm = (now.hour, now.minute)
-                weekday = now.weekday()  # Monday=0 ... Sunday=6
-                weekend = weekday >= 5
-                if hm == (8, 0) and now.strftime('%Y-%m-%d') != last_cal_day:
-                    last_cal_day = now.strftime('%Y-%m-%d')
-                    n = news_today()
-                    if n:
-                        post_all(n)
-                    else:
-                        post_all('📰 <b>یادآور اخبار اقتصادی:</b>\nتقویم امروز را چک کنید:\nwww.forexfactory.com/calendar')
-                if hm == (15, 0) and now.strftime('%Y-%m-%d') != last_news_day:
-                    last_news_day = now.strftime('%Y-%m-%d')
-                    msg = '📰 <b>قبل از سشن نیویورک:</b>\nاخبار پرقدرت را چک کنید:\nwww.forexfactory.com/calendar'
-                    if now.weekday() == 4 and now.day <= 7:
-                        msg += '\n\n⚠️ <b>جمعهٔ اول ماه — روز NFP!</b> نوسان شدید، مراقب باشید!'
-                    post_all(msg)
-        except Exception: pass
-        _t.sleep(20)
+        _t.sleep(300)
 
 threading.Thread(target=notifier, daemon=True).start()
 

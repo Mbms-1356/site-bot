@@ -15,6 +15,7 @@ TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '').strip()
 STATE_PATH = Path('session_state.json')
 CONTENT_PATH = Path('content/session_messages.json')
 DAILY_PATH = Path('content/daily_messages.json')
+NEWS_URL = 'https://nfs.faireconomy.media/ff_calendar_thisweek.json'
 
 EVENTS = [
     ('frankfurt_open', '🇩🇪 بازشدن فرانکفورت', 'Europe/Berlin', 8, 0),
@@ -55,6 +56,43 @@ def send_message(text):
     data = response.json()
     if not data.get('ok'):
         raise RuntimeError('Telegram rejected the message')
+
+
+def publish_high_impact_news(now, state):
+    """Publish today's high-impact calendar items once, within the 08:00 window."""
+    scheduled = now.replace(hour=8, minute=0, second=0, microsecond=0)
+    age = (now - scheduled).total_seconds()
+    event_id = f'news:{now.date().isoformat()}'
+    if age < 0 or age > 20 * 60 or event_id in state:
+        return False
+    try:
+        response = requests.get(NEWS_URL, headers={'User-Agent': 'forexin-session-publisher'}, timeout=15)
+        response.raise_for_status()
+        rows = response.json()
+    except Exception:
+        return False
+    lines = []
+    for item in rows:
+        if item.get('impact') != 'High':
+            continue
+        try:
+            event_time = datetime.fromisoformat(str(item['date']).replace('Z', '+00:00')).astimezone(TEHRAN)
+        except Exception:
+            continue
+        if event_time.date() != now.date():
+            continue
+        lines.append(f"• {item.get('country', '🌐')} | <b>{item.get('title', 'خبر پرقدرت')}</b> — {event_time:%H:%M}")
+        if len(lines) >= 8:
+            break
+    if not lines:
+        return False
+    send_message(
+        '📰 <b>اخبار مهم امروز</b>\n\n' + '\n'.join(lines) +
+        '\n\n🕒 همه زمان‌ها به وقت تهران هستند.\n'
+        '⚠️ خبر مهم می‌تواند نوسان ایجاد کند؛ این پیام آموزشی است و سیگنال خرید یا فروش نیست.'
+    )
+    state[event_id] = {'published_at': now.isoformat(), 'title': 'اخبار مهم اقتصادی'}
+    return True
 
 
 def publish_daily_message(now, state):
@@ -120,6 +158,8 @@ def main():
         else:
             print('weekend: session publishing paused')
         return
+    if publish_high_impact_news(now, state):
+        published.append(f'news:{now.date().isoformat()}')
     # GitHub schedules can be delayed; allow a short delivery window and deduplicate by local event date.
     for key, label, event_time in event_instances(now):
         age = (now - event_time).total_seconds()

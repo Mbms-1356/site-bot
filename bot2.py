@@ -1035,31 +1035,10 @@ def txt(m):
         return
 
 def notifier():
-    last = ''
-    last_news_day = ''
-    last_cal_day = ''
+    # Channel-wide sessions and calendar news are published by session_publisher.py.
+    # This worker remains focused on interactive replies and downloads.
     while True:
-        try:
-            now = tehran_now()
-            key = now.strftime('%Y-%m-%d %H:%M')
-            if key != last:
-                last = key
-                hm = (now.hour, now.minute)
-                wd = now.weekday()
-                weekend = wd >= 5
-                if not weekend:
-                    if hm == (8, 0) and now.strftime('%Y-%m-%d') != last_cal_day:
-                        last_cal_day = now.strftime('%Y-%m-%d')
-                        n = news_today()
-                        if n: post_all(n)
-                    if hm == (15, 0) and now.strftime('%Y-%m-%d') != last_news_day:
-                        last_news_day = now.strftime('%Y-%m-%d')
-                        msg = '📰 قبل از نیویورک: اخبار را چک کنید.'
-                        if wd == 4 and now.day <= 7:
-                            msg += '\n⚠️ <b>NFP!</b>'
-                        post_all(msg)
-        except Exception: pass
-        _t.sleep(20)
+        _t.sleep(300)
 
 threading.Thread(target=notifier, daemon=True).start()
 
