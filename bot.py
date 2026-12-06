@@ -440,6 +440,14 @@ def challenge_report_cmd(m):
 
 @bot.message_handler(commands=['start'])
 def start(m):
+    try:
+        bot.send_message(m.chat.id, '⏳ درخواست /start دریافت شد؛ منو در حال آماده‌سازی است...')
+    except Exception:
+        pass
+    threading.Thread(target=_handle_start, args=(m,), name='start-job', daemon=True).start()
+
+
+def _handle_start(m):
     uid = m.from_user.id
     if m.chat.type in ('group', 'supergroup'):
         save_group(m.chat.id)
