@@ -361,7 +361,8 @@ def sessions_status():
     now = tehran_now()
     active = []
     for name, zone, start, end in [
-        ('آسیا', 'Asia/Tokyo', 0, 9),
+        # Tokyo session is conventionally 09:00–18:00 Tokyo local time.
+        ('آسیا', 'Asia/Tokyo', 9, 18),
         ('فرانکفورت', 'Europe/Berlin', 8, 16),
         ('لندن', 'Europe/London', 8, 17),
         ('نیویورک', 'America/New_York', 8, 17),
@@ -1032,7 +1033,6 @@ def txt(m):
 
 def notifier():
     last = ''
-    last_quote_day = ''
     last_news_day = ''
     last_cal_day = ''
     while True:
@@ -1049,20 +1049,12 @@ def notifier():
                         last_cal_day = now.strftime('%Y-%m-%d')
                         n = news_today()
                         if n: post_all(n)
-                    if hm == (9, 0) and now.strftime('%Y-%m-%d') != last_quote_day:
-                        last_quote_day = now.strftime('%Y-%m-%d')
-                        q = QUOTES[now.timetuple().tm_yday % len(QUOTES)]
-                        post_all(f"🌟 <b>جملهٔ روز:</b>\n💡 {q}")
-                    if hm == (9, 30): post_all('🟠 سشن فرانکفورت باز شد؛ اولین موج نقدینگی اروپا در راه است.')
-                    if hm == (10, 30): post_all('🟢 سشن لندن باز شد؛ بیشترین حجم معاملات روز اینجاست.')
                     if hm == (15, 0) and now.strftime('%Y-%m-%d') != last_news_day:
                         last_news_day = now.strftime('%Y-%m-%d')
                         msg = '📰 قبل از نیویورک: اخبار را چک کنید.'
                         if wd == 4 and now.day <= 7:
                             msg += '\n⚠️ <b>NFP!</b>'
                         post_all(msg)
-                    if hm == (15, 30): post_all('🔵 سشن نیویورک باز شد؛ هم‌پوشانی لندن+نیویورک = بیشترین نوسان روز.')
-                    if hm == (19, 30): post_all('🔴 سشن لندن بسته شد؛ معامله‌گران اروپا از بازار خارج شدند.')
         except Exception: pass
         _t.sleep(20)
 

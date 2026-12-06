@@ -227,7 +227,8 @@ def sessions_status():
     now = tehran_now()
     active = []
     for name, zone, start, end in [
-        ('آسیا', 'Asia/Tokyo', 0, 9),
+        # Tokyo session is conventionally 09:00–18:00 Tokyo local time.
+        ('آسیا', 'Asia/Tokyo', 9, 18),
         ('فرانکفورت', 'Europe/Berlin', 8, 16),
         ('لندن', 'Europe/London', 8, 17),
         ('نیویورک', 'America/New_York', 8, 17),
@@ -639,7 +640,6 @@ def txt(m):
 
 def notifier():
     last = ''
-    last_quote_day = ''
     last_news_day = ''
     last_cal_day = ''
     while True:
@@ -658,25 +658,12 @@ def notifier():
                         post_all(n)
                     else:
                         post_all('📰 <b>یادآور اخبار اقتصادی:</b>\nتقویم امروز را چک کنید:\nwww.forexfactory.com/calendar')
-                if hm == (9, 0) and now.strftime('%Y-%m-%d') != last_quote_day:
-                    last_quote_day = now.strftime('%Y-%m-%d')
-                    q = QUOTES[now.timetuple().tm_yday % len(QUOTES)]
-                    post_all(f"🌟 <b>جملهٔ روز:</b>\n\n💡 {q}\n\n🤖 Forexin Bot")
-                # Session notifications are paused on Saturday and Sunday.
-                if not weekend and hm == (9, 30):
-                    post_all('🟠 <b>سشن فرانکفورت باز شد!</b>')
-                if not weekend and hm == (10, 30):
-                    post_all('🟢 <b>سشن لندن باز شد!</b>\nحجم و نوسان واقعی بازار شروع شد.')
                 if hm == (15, 0) and now.strftime('%Y-%m-%d') != last_news_day:
                     last_news_day = now.strftime('%Y-%m-%d')
                     msg = '📰 <b>قبل از سشن نیویورک:</b>\nاخبار پرقدرت را چک کنید:\nwww.forexfactory.com/calendar'
                     if now.weekday() == 4 and now.day <= 7:
                         msg += '\n\n⚠️ <b>جمعهٔ اول ماه — روز NFP!</b> نوسان شدید، مراقب باشید!'
                     post_all(msg)
-                if not weekend and hm == (15, 30):
-                    post_all('🟢 <b>سشن نیویورک باز شد!</b>')
-                if not weekend and hm == (19, 30):
-                    post_all('🔴 <b>سشن لندن بسته شد</b> — نیویورک ادامه دارد.')
         except Exception: pass
         _t.sleep(20)
 

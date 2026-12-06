@@ -24,7 +24,7 @@ jobs:
           ref: main
           fetch-depth: 1
       - name: Compile Python modules
-        run: python3 -m py_compile content_control.py health_check.py content_agent.py quality_gate.py reel_renderer.py
+        run: python3 -m py_compile content_control.py health_check.py content_agent.py quality_gate.py reel_renderer.py session_publisher.py
       - name: Run bot and site contract tests
         env:
           FOREXIN_SITE_PATH: site

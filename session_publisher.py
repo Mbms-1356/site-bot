@@ -14,6 +14,7 @@ GH_PAT = os.environ.get('GH_PAT', '').strip()
 TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '').strip()
 STATE_PATH = Path('session_state.json')
 CONTENT_PATH = Path('content/session_messages.json')
+DAILY_PATH = Path('content/daily_messages.json')
 
 EVENTS = [
     ('frankfurt_open', '🇩🇪 بازشدن فرانکفورت', 'Europe/Berlin', 8, 0),
@@ -55,6 +56,31 @@ def send_message(text):
         raise RuntimeError('Telegram rejected the message')
 
 
+def publish_daily_message(now, state):
+    """Publish one reviewed daily affirmation and one educational maxim."""
+    messages = load_json(DAILY_PATH, {})
+    affirmations = messages.get('affirmations') or []
+    wisdom = messages.get('wisdom') or []
+    if not affirmations or not wisdom:
+        return False
+    scheduled = now.replace(hour=9, minute=0, second=0, microsecond=0)
+    age = (now - scheduled).total_seconds()
+    event_id = f'daily-message:{now.date().isoformat()}'
+    if age < 0 or age > 20 * 60 or event_id in state:
+        return False
+    index = now.timetuple().tm_yday - 1
+    affirmation = affirmations[index % len(affirmations)]
+    maxim = wisdom[index % len(wisdom)]
+    send_message(
+        '🌟 <b>پیام آموزشی روز Forexin</b>\n\n'
+        f'🧠 <b>جمله تأکیدی:</b>\n{affirmation}\n\n'
+        f'📚 <b>حکمت آموزشی:</b>\n{maxim}\n\n'
+        '⚠️ این پیام تألیفی و آموزشی است؛ توصیه خرید یا فروش و وعده سود نیست.'
+    )
+    state[event_id] = {'published_at': now.isoformat(), 'title': 'پیام آموزشی روز'}
+    return True
+
+
 def save_state(state):
     STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     if not GH_PAT:
@@ -82,11 +108,17 @@ def main():
     content = load_json(CONTENT_PATH, {})
     state = load_json(STATE_PATH, {})
     now = datetime.now(TEHRAN)
+    published = []
+    if publish_daily_message(now, state):
+        published.append(f'daily-message:{now.date().isoformat()}')
     # Forex session notifications are paused on Saturday and Sunday.
     if now.weekday() >= 5:
-        print('weekend: session publishing paused')
+        if published:
+            save_state(state)
+            print('published:', ', '.join(published))
+        else:
+            print('weekend: session publishing paused')
         return
-    published = []
     # GitHub schedules can be delayed; allow a short delivery window and deduplicate by local event date.
     for key, label, event_time in event_instances(now):
         age = (now - event_time).total_seconds()

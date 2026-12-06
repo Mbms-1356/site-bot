@@ -51,6 +51,28 @@ class BotContractTests(unittest.TestCase):
             membership = handler.index('is_free_member(uid)')
             self.assertLess(feedback, membership, filename)
 
+    def test_session_and_daily_message_publisher(self):
+        import session_publisher
+        import json
+        from datetime import datetime
+
+        daily = json.loads((ROOT / 'content' / 'daily_messages.json').read_text(encoding='utf-8'))
+        self.assertTrue(daily['affirmations'])
+        self.assertTrue(daily['wisdom'])
+        sent = []
+        original_send = session_publisher.send_message
+        try:
+            session_publisher.send_message = lambda text: sent.append(text)
+            now = datetime(2026, 12, 7, 9, 5, tzinfo=session_publisher.TEHRAN)
+            state = {}
+            self.assertTrue(session_publisher.publish_daily_message(now, state))
+            self.assertFalse(session_publisher.publish_daily_message(now, state))
+            self.assertEqual(len(sent), 1)
+            self.assertIn('جمله تأکیدی', sent[0])
+            self.assertIn('حکمت آموزشی', sent[0])
+        finally:
+            session_publisher.send_message = original_send
+
     def test_assistant_ignores_unapproved_knowledge(self):
         import assistant_engine
 
