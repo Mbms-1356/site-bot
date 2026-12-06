@@ -1,0 +1,26 @@
+name: health-check
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: health-check-single
+  cancel-in-progress: true
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      TOKEN_SIGNALS: ${{ secrets.TOKEN_SIGNALS }}
+      CONTENT_ADMIN_CHAT_ID: ${{ secrets.CONTENT_ADMIN_CHAT_ID }}
+      SITE_URL: https://mbms-1356.github.io/forexin-site-
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run read-only ecosystem health checks
+        run: python3 health_check.py
