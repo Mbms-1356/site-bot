@@ -16,6 +16,11 @@ STATE_PATH = Path('session_state.json')
 CONTENT_PATH = Path('content/session_messages.json')
 DAILY_PATH = Path('content/daily_messages.json')
 NEWS_URL = 'https://nfs.faireconomy.media/ff_calendar_thisweek.json'
+CARD_PATHS = {
+    'london_open': Path('assets/session_london.png'),
+    'newyork_open': Path('assets/session_newyork.png'),
+    'newyork_stocks_open': Path('assets/session_nyse.png'),
+}
 
 EVENTS = [
     ('frankfurt_open', '🇩🇪 بازشدن فرانکفورت', 'Europe/Berlin', 8, 0),
@@ -56,6 +61,29 @@ def send_message(text):
     data = response.json()
     if not data.get('ok'):
         raise RuntimeError('Telegram rejected the message')
+
+
+def send_event_card(key, caption):
+    """Send a branded session card, falling back to text if the asset is unavailable."""
+    card = CARD_PATHS.get(key)
+    if not card or not card.exists():
+        send_message(caption)
+        return
+    with card.open('rb') as image:
+        response = requests.post(
+            f'https://api.telegram.org/bot{TOKEN}/sendPhoto',
+            data={
+                'chat_id': CHANNEL,
+                'caption': caption[:1024],
+                'parse_mode': 'HTML',
+            },
+            files={'photo': (card.name, image, 'image/png')},
+            timeout=30,
+        )
+    response.raise_for_status()
+    data = response.json()
+    if not data.get('ok'):
+        raise RuntimeError('Telegram rejected the session card')
 
 
 def publish_high_impact_news(now, state):
@@ -170,7 +198,7 @@ def main():
         if not item:
             continue
         text = item['body'] + f'\n\n🕒 زمان رویداد: {event_time.strftime("%Y-%m-%d %H:%M")} به وقت ایران'
-        send_message(text)
+        send_event_card(key, text)
         state[event_id] = {'published_at': now.isoformat(), 'title': item.get('title', label)}
         published.append(event_id)
     if published:
