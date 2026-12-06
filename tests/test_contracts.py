@@ -1,0 +1,89 @@
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SITE = Path('/tmp/github-audit/forexin-site')
+
+
+class BotContractTests(unittest.TestCase):
+    def read(self, name):
+        return (ROOT / name).read_text(encoding='utf-8')
+
+    def assert_callbacks_have_code_paths(self, filename):
+        source = self.read(filename)
+        callbacks = set(re.findall(r"callback_data\s*=\s*['\"]([^'\"]+)", source))
+        callbacks.update(re.findall(r"'callback_data'\s*:\s*['\"]([^'\"]+)", source))
+        # URL buttons and dynamic draft actions are handled separately.
+        ignored = {'view:', 'approve:', 'reject:', 'candidate-'}
+        for callback in sorted(callbacks):
+            if any(callback.startswith(prefix) for prefix in ignored):
+                continue
+            path_markers = [
+                f"data == '{callback}'", f'data == "{callback}"',
+                f"data.startswith('{callback}:'), f'data.startswith(\"{callback}:\")",
+                f"text == '/{callback}'", f"'/ {callback}'".replace(' ', ''),
+            ]
+            grouped_values = re.findall(r"data\s+in\s*\(([^)]*)\)", source)
+            has_grouped_path = any(re.search(r"['\"]" + re.escape(callback) + r"['\"]", value)
+                                   for value in grouped_values)
+            self.assertTrue(any(marker in source for marker in path_markers) or has_grouped_path,
+                            f'{filename}: callback has no visible handler path: {callback}')
+
+    def test_content_commands_and_callbacks(self):
+        source = self.read('content_agent.py')
+        for command in ('/start', '/status', '/control', '/drafts'):
+            self.assertIn(command, source)
+        self.assert_callbacks_have_code_paths('content_agent.py')
+
+    def test_main_bots_keep_critical_callbacks(self):
+        for filename in ('bot.py', 'bot2.py'):
+            source = self.read(filename)
+            for callback in ('gold', 'usdt', 'sessions', 'guide', 'guide_audio', 'assistant'):
+                self.assertIn(f"callback_data='{callback}'", source, filename)
+
+
+class SiteContractTests(unittest.TestCase):
+    def test_site_files_and_navigation(self):
+        self.assertTrue(SITE.exists(), 'site checkout is required in the audit workspace')
+        nav = (SITE / 'nav.js').read_text(encoding='utf-8')
+        self.assertEqual(nav.count('var root='), 1)
+        self.assertEqual(nav.count("['chart.html'"), 1)
+        for name in ('index.html', 'chart.html', 'learn.html', 'assistant.html', 'podcasts.html'):
+            source = (SITE / name).read_text(encoding='utf-8')
+            self.assertIn('<div id="nav"></div>', source, name)
+            self.assertIn('nav.js', source, name)
+        chart = (SITE / 'chart.html').read_text(encoding='utf-8')
+        self.assertIn('OANDA%3AXAUUSD', chart)
+        self.assertNotIn('TradingView.widget', chart)
+        self.assertNotIn('s3.tradingview.com/tv.js', chart)
+
+    def test_local_html_references_exist(self):
+        from html.parser import HTMLParser
+
+        class Parser(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.refs = []
+            def handle_starttag(self, tag, attrs):
+                values = dict(attrs)
+                if tag in ('a', 'link') and values.get('href'):
+                    self.refs.append(values['href'])
+                if tag in ('script', 'iframe') and values.get('src'):
+                    self.refs.append(values['src'])
+
+        missing = []
+        for page in SITE.rglob('*.html'):
+            parser = Parser()
+            parser.feed(page.read_text(encoding='utf-8', errors='ignore'))
+            for ref in parser.refs:
+                if ref.startswith(('#', 'http://', 'https://', 'mailto:', 'tel:', 'javascript:')):
+                    continue
+                target = (page.parent / ref.split('#')[0].split('?')[0]).resolve()
+                if not target.exists():
+                    missing.append(f'{page}:{ref}')
+        self.assertEqual(missing, [], '\n'.join(missing))
+
+
+if __name__ == '__main__':
+    unittest.main()
