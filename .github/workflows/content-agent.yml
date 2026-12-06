@@ -22,7 +22,7 @@ jobs:
       GOOGLE_DRIVE_ROOT_FOLDER_ID: ${{ secrets.DRIVE_ROOT_FOLDER_ID_2026 }}
       GOOGLE_DRIVE_CREDENTIALS_JSON: ${{ secrets.DRIVE_CREDENTIALS_JSON_2026 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Cache Python packages
         uses: actions/cache@v4
         with:

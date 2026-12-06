@@ -17,7 +17,7 @@ jobs:
       CHALLENGE_NAMESPACE: signals
       CHALLENGE_STATE_FILE: challenge_state_signals.json
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Cache Python packages
         uses: actions/cache@v4
         with:
