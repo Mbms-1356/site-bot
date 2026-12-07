@@ -1,9 +1,9 @@
 {
   "users": {
     "227491135": {
-      "points": 10,
+      "points": 20,
       "streak": 1,
-      "last_date": "2026-12-02",
+      "last_date": "2026-12-07",
       "history": {
         "2026-11-17": {
           "id": "lit_009",
@@ -15,6 +15,12 @@
           "id": "mistake_2026_12_004",
           "answer": 2,
           "correct": false,
+          "answered": true
+        },
+        "2026-12-07": {
+          "id": "risk_2026_12_003",
+          "answer": 0,
+          "correct": true,
           "answered": true
         }
       },
