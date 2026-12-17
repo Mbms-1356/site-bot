@@ -20,7 +20,7 @@ jobs:
       GH_PAT: ${{ secrets.GH_PAT }}
       GH_REPO: Mbms-1356/site-bot
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install dependencies
         run: pip install requests
       - name: Publish due session event
