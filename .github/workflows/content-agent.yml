@@ -2,29 +2,90 @@ name: content-agent
 on:
   workflow_dispatch:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '17 */6 * * *'
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: content-agent-single
   cancel-in-progress: false
 jobs:
-  publish-content:
+  verify-private-staging:
     runs-on: ubuntu-latest
-    timeout-minutes: 7
+    timeout-minutes: 3
+    env:
+      GH_STAGING_PAT: ${{ secrets.GH_STAGING_PAT }}
+    steps:
+      - name: Verify private staging access without exposing the token
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          import urllib.error
+          import urllib.request
+
+          token = os.environ.get('GH_STAGING_PAT', '').strip()
+          if not token:
+              print('FAIL: GH_STAGING_PAT is not configured.')
+              sys.exit(1)
+          if not re.fullmatch(r'(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})', token):
+              print('FAIL: GH_STAGING_PAT does not match a supported GitHub personal-token format.')
+              sys.exit(1)
+
+          request = urllib.request.Request(
+              'https://api.github.com/repos/Mbms-1356/mahdi-',
+              headers={
+                  'Authorization': 'Bearer ' + token,
+                  'Accept': 'application/vnd.github+json',
+                  'X-GitHub-Api-Version': '2022-11-28',
+                  'User-Agent': 'content-agent-private-staging-check',
+              },
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  metadata = json.loads(response.read())
+          except urllib.error.HTTPError as error:
+              print('FAIL: GitHub denied repository metadata access (HTTP {}).'.format(error.code))
+              sys.exit(1)
+          except Exception as error:
+              print('FAIL: GitHub metadata request failed ({}).'.format(type(error).__name__))
+              sys.exit(1)
+
+          if metadata.get('full_name', '').lower() != 'mbms-1356/mahdi-':
+              print('FAIL: credential resolved to an unexpected repository.')
+              sys.exit(1)
+          if metadata.get('private') is not True:
+              print('FAIL: approved staging repository is not private.')
+              sys.exit(1)
+          if not (metadata.get('permissions') or {}).get('push'):
+              print('FAIL: credential lacks write access to the approved private repository.')
+              sys.exit(1)
+          print('PASS: GH_STAGING_PAT can write to the approved private staging repository.')
+          PY
+
+  publish-content:
+    needs: verify-private-staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
     env:
       TOKEN_CONTENT_AGENT: ${{ secrets.TOKEN_CONTENT_AGENT }}
       GH_PAT: ${{ secrets.GH_PAT }}
+      GH_STAGING_PAT: ${{ secrets.GH_STAGING_PAT }}
+      CONTENT_STAGING_REPO: Mbms-1356/mahdi-
+      CONTENT_PUBLISH_CHANNEL: '@forexin_turkaslanifree'
+      CONTENT_RUN_SECONDS: '19800'
+      CONTENT_SHUTDOWN_GRACE_SECONDS: '480'
       GROQ_KEY: ${{ secrets.GROQ_KEY }}
       OPENROUTER_KEY: ${{ secrets.OPENROUTER_KEY }}
       CONTENT_ADMIN_CHAT_ID: ${{ secrets.CONTENT_ADMIN_CHAT_ID }}
       GITHUB_APP_ID: ${{ secrets.APP_ID_2026 }}
       GITHUB_APP_INSTALLATION_ID: ${{ secrets.APP_INSTALLATION_ID_2026 }}
       GITHUB_APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY_2026 }}
-      GOOGLE_DRIVE_ROOT_FOLDER_ID: ${{ secrets.DRIVE_ROOT_FOLDER_ID_2026 }}
-      GOOGLE_DRIVE_CREDENTIALS_JSON: ${{ secrets.DRIVE_CREDENTIALS_JSON_2026 }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Cache Python packages
         uses: actions/cache@v4
         with:
@@ -40,7 +101,7 @@ jobs:
       - name: Process Base channel content
         run: |
           set +e
-          timeout 390 python3 content_agent.py
+          timeout 20400 python3 content_agent.py
           code=$?
           if [ "$code" -ne 0 ] && [ "$code" -ne 124 ]; then
             exit "$code"

@@ -81,19 +81,47 @@ def _load_list(fetch_json, path: str) -> List[Dict[str, Any]]:
         return []
 
 
+MIN_APPROVAL_SCORE = 90
+REQUIRED_APPROVAL_CHECKS = frozenset({
+    'risk_notice', 'keywords', 'body', 'hook_strength', 'cta',
+    'platform_captions', 'cover', 'subtitle_safe_frame', 'not_duplicate', 'video_technical',
+})
+
+
+def quality_gate_passed(package: Dict[str, Any]) -> bool:
+    quality = package.get('quality') or {}
+    audit = quality.get('audit') or {}
+    checks = audit.get('checks')
+    score = quality.get('score')
+    return (
+        quality.get('blocked') is False
+        and quality.get('needs_review') is False
+        and audit.get('passed') is True
+        and audit.get('blocked') is False
+        and isinstance(score, (int, float))
+        and not isinstance(score, bool)
+        and score >= MIN_APPROVAL_SCORE
+        and isinstance(checks, dict)
+        and REQUIRED_APPROVAL_CHECKS.issubset(checks)
+        and all(checks.get(key) is True for key in REQUIRED_APPROVAL_CHECKS)
+        and all(value is True for value in checks.values())
+    )
+
+
 def set_status(package: Dict[str, Any], status: str, reviewer: str = '') -> Dict[str, Any]:
     if status not in CONTENT_STATUSES:
         raise ValueError('invalid content status')
-    if status == 'approved' and package.get('quality', {}).get('blocked'):
-        raise ValueError('quality gate blocked approval')
+    if status == 'approved' and not quality_gate_passed(package):
+        raise ValueError('quality gate incomplete or blocked approval')
     previous = package.get('status', 'draft')
     package['status'] = status
     package.setdefault('status_history', []).append({
         'from': previous, 'to': status, 'by': reviewer or 'system',
         'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
     })
-    package.setdefault('publishing', {})['approved_by'] = reviewer or None
-    package['publishing']['approved_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()) if reviewer else None
+    if status == 'approved':
+        package.setdefault('publishing', {})['approved_by'] = reviewer or None
+        package['publishing']['approved_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()) if reviewer else None
     return package
 
 

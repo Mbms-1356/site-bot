@@ -1,11 +1,12 @@
-import base64, html, io, json, os, re, subprocess, tempfile, threading, time, urllib.parse, urllib.request
+import base64, html, io, json, os, re, subprocess, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from content_package import make_package, score_package
-from content_control import draft_path, load_index, save_package, set_status, summary
+from content_control import draft_path, load_index, quality_gate_passed, save_package, set_status, summary
 from file_intake import classify, extract_text, ocr_image
-import drive_archive
-from private_intake import process_private_upload
+from private_intake import RetryableIntakeError, process_private_upload
+import private_intake_queue
+from quality_gate import verify_image_bytes, verify_video_bytes
 from publishing_orchestrator import build_publish_queue
 from visual_asset_agent import build_asset_jobs
 from analytics_agent import build_report as build_analytics_report
@@ -16,6 +17,7 @@ from health_check import run_checks, format_report
 
 TOKEN = os.environ.get('TOKEN_CONTENT_AGENT', '').strip()
 PAT = github_token()
+STAGING_PAT = os.environ.get('GH_STAGING_PAT', '').strip()
 GROQ = os.environ.get('GROQ_KEY', '').strip()
 OPENROUTER = os.environ.get('OPENROUTER_KEY', '').strip()
 CONTENT_ADMIN_CHAT_ID = os.environ.get('CONTENT_ADMIN_CHAT_ID', '').strip()
@@ -25,11 +27,19 @@ if not CONTENT_ADMIN_CHAT_ID:
     except Exception:
         CONTENT_ADMIN_CHAT_ID = ''
 SITE_REPO = 'Mbms-1356/forexin-site-'
+EXPECTED_DRAFT_REPO = 'Mbms-1356/mahdi-'
+DRAFT_REPO = os.environ.get('CONTENT_STAGING_REPO', EXPECTED_DRAFT_REPO).strip()
+PUBLISH_CHANNEL_ID = os.environ.get('CONTENT_PUBLISH_CHANNEL', '@forexin_turkaslanifree').strip()
 SELF_REPO = os.environ.get('GITHUB_REPOSITORY', 'Mbms-1356/site-bot')
 BASE_NAMES = {'forexin_turkaslani_base', 'forexinturkaslanibase'}
 STATE_PATH = 'content-agent-state.json'
 API = 'https://api.telegram.org/bot' + TOKEN
-PRIVATE_INTAKE_LOCK = threading.Lock()
+PRIVATE_QUEUE_WRITE_LOCK = threading.RLock()
+PRIVATE_QUEUE_WORKER_LOCK = threading.Lock()
+PRIVATE_QUEUE_WAKE = threading.Event()
+PRIVATE_QUEUE_WORKER_DONE = threading.Event()
+PRIVATE_QUEUE_WORKER_DONE.set()
+PRIVATE_QUEUE_STOP = threading.Event()
 
 
 def http(url, data=None, headers=None, timeout=60, method=None):
@@ -40,14 +50,34 @@ def http(url, data=None, headers=None, timeout=60, method=None):
 def tg(method, params=None):
     q = '' if not params else '?' + urllib.parse.urlencode(params)
     last = None
-    for attempt in range(3):
+    # Only read-only Telegram methods are retried automatically. Retrying a
+    # send after a lost response can create duplicate public messages.
+    attempts = 3 if method in {'getUpdates', 'getFile', 'getMe', 'getChatMember'} else 1
+    for attempt in range(attempts):
         try:
             return json.loads(http(API + '/' + method + q, headers={'User-Agent': 'ForexinContentAgent'}, timeout=30))
         except Exception as exc:
             last = exc
-            if attempt < 2:
+            if attempt + 1 < attempts:
                 time.sleep(2 ** attempt)
     raise last
+
+
+def safe_error(exc):
+    """Return error type/status only; exception text may contain private data."""
+    label = type(exc).__name__
+    status = getattr(exc, 'code', None)
+    if isinstance(status, int):
+        label += f' (HTTP {status})'
+    return label[:80]
+
+
+class TelegramNotConfiguredError(RuntimeError):
+    """Telegram delivery was not attempted because its credential is absent."""
+
+
+class TelegramUploadOutcomeUnknownError(RuntimeError):
+    """Telegram may have accepted a media upload whose response was lost."""
 
 
 def tg_send(chat_id, text, keyboard=None):
@@ -60,13 +90,19 @@ def tg_send(chat_id, text, keyboard=None):
             print('telegram-send-result: failed', result.get('description', 'unknown'))
         return result
     except Exception as exc:
-        print('telegram-send-failed:', str(exc)[:200])
+        print('telegram-send-failed:', safe_error(exc))
         return None
 
 
-def tg_upload(method, field, filename, data, chat_id, caption='', keyboard=None):
+def tg_upload(method, field, filename, data, chat_id, caption='', keyboard=None, raise_errors=False):
     """Upload a preview binary to Telegram using multipart/form-data."""
-    if not data or not CONTENT_ADMIN_CHAT_ID:
+    if not data:
+        if raise_errors:
+            raise ValueError('Telegram upload data is empty')
+        return None
+    if not TOKEN:
+        if raise_errors:
+            raise TelegramNotConfiguredError('Telegram bot credential is not configured')
         return None
     boundary = '----ForexinPreview' + str(int(time.time() * 1000))
     parts = []
@@ -81,12 +117,22 @@ def tg_upload(method, field, filename, data, chat_id, caption='', keyboard=None)
     parts.append(data)
     parts.append(f'\r\n--{boundary}--\r\n'.encode())
     try:
-        return json.loads(http(API + '/' + method, b''.join(parts), {
+        result = json.loads(http(API + '/' + method, b''.join(parts), {
             'Content-Type': 'multipart/form-data; boundary=' + boundary,
             'User-Agent': 'ForexinContentAgent'}, timeout=180))
     except Exception as exc:
-        print('telegram-upload-failed:', method, str(exc)[:180])
+        print('telegram-upload-failed:', method, safe_error(exc))
+        if raise_errors:
+            raise TelegramUploadOutcomeUnknownError(
+                'Telegram media upload outcome is unknown; manual reconciliation required') from None
         return None
+    if raise_errors and isinstance(result, dict) and result.get('ok') is False:
+        print('telegram-upload-failed:', method, 'explicit API rejection')
+        raise RuntimeError('Telegram rejected media upload')
+    if raise_errors and (not isinstance(result, dict) or result.get('ok') is not True):
+        raise TelegramUploadOutcomeUnknownError(
+            'Telegram media upload response was ambiguous; manual reconciliation required')
+    return result
 
 
 def compact_image(data, max_side=1600, quality=82):
@@ -102,7 +148,8 @@ def compact_image(data, max_side=1600, quality=82):
         return data
 
 
-def preview_package(chat_id, package, article, audio=None, reel=None, image=None, send_assets=True):
+def preview_package(chat_id, package, article, audio=None, reel=None, image=None, send_assets=True,
+                    source_media=None, source_name='', source_kind=''):
     """Send every generated asset to the admin before any public publication."""
     if not CONTENT_ADMIN_CHAT_ID or str(chat_id) != str(CONTENT_ADMIN_CHAT_ID):
         return
@@ -138,6 +185,7 @@ def preview_package(chat_id, package, article, audio=None, reel=None, image=None
         '📌 عنوان: ' + title,
         '', '📝 توضیح کوتاه:', str(article.get('description', '')),
         '', '📚 متن مقاله:', body_text or str(article.get('excerpt', '')),
+        '', '🔊 متن کامل پادکست:', str(package.get('podcast', {}).get('script') or article.get('podcast_script', '')),
         '', '🎯 قلاب‌های پیشنهادی:',
     ]
     lines.extend('• ' + str(x) for x in short_video.get('hooks', []))
@@ -160,25 +208,185 @@ def preview_package(chat_id, package, article, audio=None, reel=None, image=None
     if reel and send_assets:
         tg_upload('sendVideo', 'video', package.get('slug', 'reel') + '.mp4', reel, chat_id,
                   '🎬 پیش‌نمایش ریلز ۹:۱۶ — هنوز منتشر نشده است', keyboard)
+    if source_media and send_assets and source_kind in ('audio', 'video', 'document'):
+        suffix = Path(str(source_name or '')).suffix.lower()
+        safe_name = re.sub(r'[^A-Za-z0-9._-]+', '_',
+                           Path(str(source_name or 'source.bin').replace('\\', '/')).name)[:120]
+        if source_kind == 'audio' and (suffix == '.ogg' or str(source_name).lower().endswith('.ogg')):
+            method, field = 'sendVoice', 'voice'
+        elif source_kind == 'audio':
+            method, field = 'sendAudio', 'audio'
+        elif source_kind == 'video':
+            method, field = 'sendVideo', 'video'
+        else:
+            method, field = 'sendDocument', 'document'
+        tg_upload(method, field, safe_name or 'source.bin', source_media, chat_id,
+                  '📎 فایل ورودی برای بازبینی انسانی — هنوز منتشر نشده است', keyboard,
+                  raise_errors=True)
 
 
-def gh_binary(path, repo=SITE_REPO):
-    item = gh_json(path, repo)
-    if not item or not item.get('content'):
+def gh_binary(path, repo=SITE_REPO, token=None):
+    token = token if token is not None else (STAGING_PAT if repo == DRAFT_REPO else PAT)
+    if not token:
         return None
+    item = gh_json(path, repo, token)
+    if not isinstance(item, dict):
+        return None
+    content = item.get('content')
+    if content and item.get('encoding') == 'base64':
+        try:
+            return base64.b64decode(content, validate=False)
+        except Exception:
+            pass
+
+    # The Contents API omits base64 content for larger files. Request the raw
+    # representation with the same scoped credential instead of treating the
+    # missing JSON field as an absent asset.
+    raw_url = ('https://api.github.com/repos/' + repo + '/contents/'
+               + urllib.parse.quote(str(path), safe='/'))
+    headers = {'Authorization': 'Bearer ' + token,
+               'Accept': 'application/vnd.github.raw',
+               'User-Agent': 'ForexinContentAgent'}
     try:
-        return base64.b64decode(item['content'])
+        return http(raw_url, headers=headers, timeout=180)
     except Exception:
-        return None
+        download_url = item.get('download_url')
+        try:
+            parts = urllib.parse.urlsplit(str(download_url or ''))
+            expected_prefix = '/' + repo + '/'
+            if (parts.scheme == 'https' and parts.netloc == 'raw.githubusercontent.com'
+                    and parts.path.startswith(expected_prefix)):
+                return http(download_url, headers={
+                    'Authorization': 'Bearer ' + token,
+                    'User-Agent': 'ForexinContentAgent'}, timeout=180)
+        except Exception:
+            pass
+    return None
 
 
-def publish_approved_package(package):
+PUBLIC_SITE_BASE = 'https://mbms-1356.github.io/forexin-site-/'
+
+
+def _clean_public_source_url(value):
+    try:
+        parts = urllib.parse.urlsplit(str(value or '').strip())
+    except ValueError:
+        return ''
+    if parts.scheme not in ('http', 'https') or not parts.netloc or parts.username or parts.password:
+        return ''
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
+
+
+def _clean_public_asset_url(value, directory):
+    try:
+        parts = urllib.parse.urlsplit(str(value or '').strip())
+    except ValueError:
+        return ''
+    prefix = '/forexin-site-/' + directory
+    if (parts.scheme != 'https' or parts.netloc != 'mbms-1356.github.io'
+            or not parts.path.startswith(prefix) or '..' in parts.path.split('/')):
+        return ''
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
+
+
+def _require_human_approval(package):
+    if package.get('status') != 'approved':
+        raise ValueError('human approval required before publication')
+    if not quality_gate_passed(package):
+        raise ValueError('quality gate incomplete or blocked publication')
+
+
+def _private_source_media_kind(source, path=''):
+    value = str(source.get('media_type') or source.get('type') or '').lower()
+    if value in ('image', 'photo', 'image-ocr', 'channel-image-ocr'):
+        return 'image'
+    if value in ('audio', 'voice'):
+        return 'audio'
+    if value in ('video', 'reel'):
+        return 'video'
+    suffix = Path(str(path or '')).suffix.lower()
+    if suffix in ('.jpg', '.jpeg', '.png', '.webp', '.gif'):
+        return 'image'
+    if suffix in ('.mp3', '.m4a', '.wav', '.ogg', '.flac'):
+        return 'audio'
+    if suffix in ('.mp4', '.mov', '.mkv', '.webm'):
+        return 'video'
+    return 'document'
+
+
+def _verify_private_assets(package):
+    """Fetch every staged asset before approval/public writes and validate visual media."""
+    source = package.setdefault('source', {})
+    short_video = package.setdefault('short_video', {})
+    assets = {'source_media': None, 'audio': None, 'reel': None, 'cover': None,
+              'quality_changed': False}
+    source_path = source.get('preview_path')
+    source_kind = _private_source_media_kind(source, source_path)
+    if source_path:
+        source_data = gh_binary(source_path, DRAFT_REPO, STAGING_PAT)
+        if not source_data:
+            raise RuntimeError('private review source media is unavailable')
+        assets['source_media'] = source_data
+        if source_kind == 'image':
+            if not verify_image_bytes(source_data):
+                raise ValueError('private review image is not a valid image file')
+            if source.get('review_asset_verified') is not True:
+                assets['quality_changed'] = True
+            source['review_asset_verified'] = True
+        elif source_kind == 'video':
+            technical = verify_video_bytes(source_data)
+            if technical.get('valid') is not True:
+                raise ValueError('private review source video failed technical validation')
+            if source.get('technical_check', {}).get('valid') is not True:
+                assets['quality_changed'] = True
+            source['technical_check'] = {'checked': True, 'valid': True}
+    elif source_kind == 'image':
+        raise ValueError('private review image is missing')
+
+    audio_path = package.get('review', {}).get('preview_audio_path', '')
+    if audio_path:
+        assets['audio'] = gh_binary(audio_path, DRAFT_REPO, STAGING_PAT)
+        if not assets['audio']:
+            raise RuntimeError('private review audio is unavailable')
+
+    reel_path = short_video.get('preview_path', '')
+    if reel_path:
+        assets['reel'] = gh_binary(reel_path, DRAFT_REPO, STAGING_PAT)
+        if not assets['reel']:
+            raise RuntimeError('private review video is unavailable')
+        technical = verify_video_bytes(assets['reel'])
+        if technical.get('valid') is not True:
+            raise ValueError('private review video failed technical validation')
+        previous = short_video.get('technical_check') or {}
+        if previous.get('checked') is not True or previous.get('valid') is not True:
+            assets['quality_changed'] = True
+        short_video['technical_check'] = {'checked': True, 'valid': True}
+
+    visuals = package.setdefault('visuals', {})
+    cover_path = visuals.get('cover_path')
+    if cover_path:
+        assets['cover'] = gh_binary(cover_path, DRAFT_REPO, STAGING_PAT)
+        if not assets['cover'] or not verify_image_bytes(assets['cover']):
+            raise ValueError('private review cover is missing or invalid')
+        if visuals.get('cover_verified') is not True:
+            assets['quality_changed'] = True
+        visuals['cover_verified'] = True
+    return assets
+
+
+def publish_approved_package(package, assets=None):
     """Publish the website/audio/reel only after a human approval callback."""
+    if assets is None:
+        assets = _verify_private_assets(package)
+        score_package(package)
+    _require_human_approval(package)
     article = dict(package.get('article', {}))
     slug = package.get('slug') or 'forexin-content'
-    source_link = package.get('source', {}).get('url', '')
+    source_link = _clean_public_source_url(package.get('source', {}).get('url'))
     preview_path = package.get('source', {}).get('preview_path', '')
-    preview_media = gh_binary(preview_path) if preview_path else None
+    preview_media = assets.get('source_media') if preview_path else None
+    if preview_path and not preview_media:
+        raise RuntimeError('approved source media could not be loaded from private staging')
     if preview_media:
         suffix = Path(preview_path).suffix.lower() or '.bin'
         digest = __import__('hashlib').sha256(preview_media).hexdigest()[:20]
@@ -186,15 +394,12 @@ def publish_approved_package(package):
         gh_put(approved_path, preview_media, 'Archive approved media: ' + slug, SITE_REPO, binary=True)
         package.setdefault('source', {})['media_path'] = approved_path
         package['source']['media_url'] = 'https://mbms-1356.github.io/forexin-site-/' + approved_path
-        package['source'].pop('preview_path', None)
         package['source'].pop('preview_url', None)
-        try:
-            drive_archive.upload_bytes('03_Approved_Knowledge/media/' + digest + suffix, preview_media, 'image/jpeg' if suffix in ('.jpg', '.jpeg') else 'application/octet-stream')
-        except Exception:
-            pass
     audio_url = ''
     audio_path = package.get('review', {}).get('preview_audio_path', '')
-    audio = gh_binary(audio_path) if audio_path else None
+    audio = assets.get('audio') if audio_path else None
+    if audio_path and not audio:
+        raise RuntimeError('approved podcast audio could not be loaded from private staging')
     if audio:
         final_audio_path = 'podcasts/' + slug + '.mp3'
         gh_put(final_audio_path, audio, 'Publish approved podcast: ' + slug, SITE_REPO, binary=True)
@@ -215,14 +420,197 @@ def publish_approved_package(package):
                      'published_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())})
     gh_put('articles/index.json', json.dumps(items[:200], ensure_ascii=False, indent=2), 'Update approved article index')
     reel_path = package.get('short_video', {}).get('preview_path', '')
-    reel = gh_binary(reel_path) if reel_path else None
+    reel = assets.get('reel') if reel_path else None
+    if reel_path and not reel:
+        raise RuntimeError('approved educational video could not be loaded from private staging')
     if reel:
         final_reel_path = 'reels/' + slug + '.mp4'
         gh_put(final_reel_path, reel, 'Publish approved educational reel: ' + slug, SITE_REPO, binary=True)
         package['short_video']['url'] = 'https://mbms-1356.github.io/forexin-site-/' + final_reel_path
         package['short_video']['status'] = 'published'
-    package.setdefault('review', {})['state'] = 'approved_and_published'
+    package.setdefault('review', {})['state'] = 'website_published_waiting_for_channel'
     package.setdefault('publishing', {})['website'] = 'published'
+    return package
+
+
+def _telegram_delivery_ledger(publishing):
+    ledger = publishing.setdefault('telegram_delivery_ledger', {})
+    legacy = {
+        'photo': bool(publishing.get('telegram_photo_sent')),
+        'audio': bool(publishing.get('telegram_audio_sent')),
+        'video': bool(publishing.get('telegram_video_sent')),
+    }
+    for key, sent in legacy.items():
+        if sent and key not in ledger:
+            ledger[key] = {'status': 'sent', 'migrated_from_legacy': True}
+    for index in publishing.get('telegram_text_chunks_sent', []):
+        try:
+            key = 'text:' + str(int(index))
+        except (TypeError, ValueError):
+            continue
+        ledger.setdefault(key, {'status': 'sent', 'migrated_from_legacy': True})
+    return ledger
+
+
+def _telegram_deliver(package, key, send, save_private, on_sent=None):
+    publishing = package.setdefault('publishing', {})
+    ledger = _telegram_delivery_ledger(publishing)
+    entry = ledger.get(key)
+    status = entry.get('status') if isinstance(entry, dict) else None
+    if status == 'sent':
+        if on_sent:
+            on_sent()
+        return
+    if status in ('intent', 'unknown', 'rejected'):
+        raise RuntimeError('Telegram delivery for ' + key + ' is ' + status + '; manual reconciliation required')
+
+    entry = {'status': 'intent',
+             'intent_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
+    ledger[key] = entry
+    # Persist the intent before performing any non-idempotent Telegram call.
+    save_private(package)
+    try:
+        result = send()
+    except Exception as exc:
+        entry['status'] = 'unknown'
+        entry['error_type'] = type(exc).__name__
+        entry['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        try:
+            save_private(package)
+        except Exception as checkpoint_exc:
+            print('telegram-unknown-checkpoint-failed:', safe_error(checkpoint_exc))
+        raise RuntimeError('Telegram delivery outcome is unknown for ' + key + '; manual reconciliation required') from None
+    if not isinstance(result, dict) or result.get('ok') is not True:
+        entry['status'] = 'rejected'
+        entry['error_type'] = 'telegram-api-rejection'
+        entry['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        save_private(package)
+        raise RuntimeError('Telegram explicitly rejected delivery for ' + key)
+
+    entry['status'] = 'sent'
+    entry['sent_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+    result_payload = result.get('result')
+    if isinstance(result_payload, dict) and result_payload.get('message_id') is not None:
+        entry['message_id'] = result_payload['message_id']
+    if on_sent:
+        on_sent()
+    try:
+        save_private(package)
+    except Exception:
+        # The remote ledger still says intent, which blocks a blind resend.
+        raise RuntimeError('Telegram accepted delivery but checkpoint could not be confirmed; manual reconciliation required') from None
+
+
+def publish_channel_package(package, save_private_package, assets=None):
+    """Publish approved Telegram content with typed media and no blind retries."""
+    if assets is None:
+        assets = _verify_private_assets(package)
+        if assets.get('quality_changed'):
+            score_package(package)
+    _require_human_approval(package)
+    if not TOKEN:
+        raise TelegramNotConfiguredError('Telegram bot credential is not configured')
+    if not PUBLISH_CHANNEL_ID:
+        raise RuntimeError('CONTENT_PUBLISH_CHANNEL is not configured')
+    publishing = package.setdefault('publishing', {})
+    ledger = _telegram_delivery_ledger(publishing)
+    platform = package.get('platforms', {}).get('telegram', {})
+    text = str(platform.get('text') or '').strip()
+    article_url = 'https://mbms-1356.github.io/forexin-site-/articles/' + str(package.get('slug') or '') + '.html'
+    if article_url not in text:
+        text = (text + '\n\n' if text else '') + '📖 مقاله کامل: ' + article_url
+    text_chunks = ([text[:1000]] + [text[i:i + 3500] for i in range(1000, len(text), 3500)]) if text else []
+    sent_chunks = set(publishing.get('telegram_text_chunks_sent', []))
+    for key, entry in ledger.items():
+        if key.startswith('text:') and isinstance(entry, dict) and entry.get('status') == 'sent':
+            try:
+                sent_chunks.add(int(key.split(':', 1)[1]))
+            except ValueError:
+                pass
+
+    source = package.get('source', {})
+    source_path = source.get('preview_path', '')
+    source_kind = _private_source_media_kind(source, source_path) if source_path else ''
+    source_keys = {'image': 'photo', 'audio': 'source_audio',
+                   'video': 'source_video', 'document': 'source_document'}
+    source_key = source_keys.get(source_kind)
+    if source_path and source_key and ledger.get(source_key, {}).get('status') != 'sent':
+        source_data = assets.get('source_media')
+        if not source_data:
+            raise RuntimeError('private review source media is unavailable')
+        suffix = Path(str(source_path)).suffix.lower()
+        if source_kind == 'image':
+            method, field = 'sendPhoto', 'photo'
+            suffix = suffix if suffix in ('.jpg', '.jpeg', '.png', '.webp') else '.jpg'
+        elif source_kind == 'audio' and (suffix == '.ogg' or source.get('type') == 'voice'):
+            method, field = 'sendVoice', 'voice'
+            suffix = '.ogg'
+        elif source_kind == 'audio':
+            method, field = 'sendAudio', 'audio'
+            suffix = suffix if suffix in ('.mp3', '.m4a') else '.mp3'
+        elif source_kind == 'video':
+            method, field = 'sendVideo', 'video'
+            suffix = suffix if suffix in ('.mp4', '.mov', '.mkv', '.webm') else '.mp4'
+        else:
+            method, field = 'sendDocument', 'document'
+            suffix = suffix or '.bin'
+        filename = 'source-' + str(package.get('slug') or 'forexin') + suffix
+
+        def mark_source_sent():
+            publishing['telegram_' + source_key + '_sent'] = True
+            if source_kind == 'image':
+                publishing['telegram_photo_sent'] = True
+            if text_chunks:
+                sent_chunks.add(0)
+                publishing['telegram_text_chunks_sent'] = sorted(sent_chunks)
+
+        _telegram_deliver(
+            package, source_key,
+            lambda: tg_upload(method, field, filename, source_data, PUBLISH_CHANNEL_ID,
+                              text_chunks[0] if text_chunks else '', raise_errors=True),
+            save_private_package, mark_source_sent)
+
+    for index, chunk in enumerate(text_chunks):
+        key = 'text:' + str(index)
+        if index in sent_chunks or (source_path and index == 0):
+            continue
+
+        def mark_text_sent(index=index):
+            sent_chunks.add(index)
+            publishing['telegram_text_chunks_sent'] = sorted(sent_chunks)
+
+        _telegram_deliver(
+            package, key,
+            lambda chunk=chunk: tg('sendMessage', {'chat_id': PUBLISH_CHANNEL_ID, 'text': chunk,
+                                                  'disable_web_page_preview': 'true'}),
+            save_private_package, mark_text_sent)
+
+    audio_path = package.get('review', {}).get('preview_audio_path', '')
+    if audio_path and ledger.get('audio', {}).get('status') != 'sent':
+        audio = assets.get('audio')
+        if not audio:
+            raise RuntimeError('private review audio is unavailable')
+        _telegram_deliver(
+            package, 'audio',
+            lambda: tg_upload('sendAudio', 'audio', package.get('slug', 'podcast') + '.mp3',
+                              audio, PUBLISH_CHANNEL_ID, 'نسخه صوتی محتوای تأییدشده',
+                              raise_errors=True),
+            save_private_package, lambda: publishing.__setitem__('telegram_audio_sent', True))
+
+    reel_path = package.get('short_video', {}).get('preview_path', '')
+    if reel_path and ledger.get('video', {}).get('status') != 'sent':
+        reel = assets.get('reel')
+        if not reel:
+            raise RuntimeError('private review video is unavailable')
+        _telegram_deliver(
+            package, 'video',
+            lambda: tg_upload('sendVideo', 'video', package.get('slug', 'reel') + '.mp4',
+                              reel, PUBLISH_CHANNEL_ID, 'ریلز آموزشی تأییدشده',
+                              raise_errors=True),
+            save_private_package, lambda: publishing.__setitem__('telegram_video_sent', True))
+    publishing['telegram'] = 'published'
+    package.setdefault('review', {})['state'] = 'published'
+    save_private_package(package)
     return package
 
 
@@ -247,7 +635,7 @@ OPERATIONS_MENU = {'inline_keyboard': [
     [{'text': '📅 تقویم محتوا', 'callback_data': 'calendar'}, {'text': '📣 رشد قانونی', 'callback_data': 'growth'}],
     [{'text': '🚀 صف انتشار', 'callback_data': 'publishing'}, {'text': '📊 تحلیل عملکرد', 'callback_data': 'analytics'}],
     [{'text': '🗂 آرشیو تأییدشده', 'callback_data': 'archive'}, {'text': '🧠 دانش چت‌بات', 'callback_data': 'knowledge'}],
-    [{'text': '🧪 کنترل کیفیت', 'callback_data': 'quality-panel'}, {'text': '☁️ وضعیت Drive', 'callback_data': 'drive-status'}],
+    [{'text': '🧪 کنترل کیفیت', 'callback_data': 'quality-panel'}, {'text': '🔐 فضای خصوصی', 'callback_data': 'storage-status'}],
     [{'text': '🔙 منوی اصلی', 'callback_data': 'main'}],
 ]}
 
@@ -256,7 +644,7 @@ CONTROL_MENU = {'inline_keyboard': [
     [{'text': '📋 دستورات سریع', 'callback_data': 'commands'}],
     [{'text': '📥 دریافت محتوا', 'callback_data': 'intake'}, {'text': '📝 پیش‌نویس‌ها', 'callback_data': 'drafts'}],
     [{'text': '📈 تحلیل سؤال‌ها', 'callback_data': 'question-insights'}, {'text': '🎨 دارایی بصری', 'callback_data': 'visual-assets'}],
-    [{'text': '🔐 آمادگی GitHub App', 'callback_data': 'github-app'}, {'text': '☁️ وضعیت Drive', 'callback_data': 'drive-status'}],
+    [{'text': '🔐 آمادگی GitHub App', 'callback_data': 'github-app'}, {'text': '🔐 فضای خصوصی', 'callback_data': 'storage-status'}],
     [{'text': '🚀 شروع /start', 'callback_data': 'main'}, {'text': '🔄 وضعیت /status', 'callback_data': 'status'}],
     [{'text': 'ℹ️ راهنمای کامل', 'callback_data': 'help'}, {'text': '🔙 منوی اصلی', 'callback_data': 'main'}],
 ]}
@@ -271,34 +659,76 @@ COMMANDS_MENU = {'inline_keyboard': [
 ]}
 
 
-def gh_json(path, repo=SITE_REPO):
+def gh_json(path, repo=SITE_REPO, token=None):
+    token = token if token is not None else (STAGING_PAT if repo == DRAFT_REPO else PAT)
+    token = str(token or '').strip()
+    if not token:
+        return None
     try:
         raw = http('https://api.github.com/repos/' + repo + '/contents/' + path,
-                   headers={'Authorization': 'Bearer ' + PAT, 'Accept': 'application/vnd.github+json'})
+                   headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json'})
         return json.loads(raw)
     except Exception:
         return None
 
 
-def gh_put(path, content, message, repo=SITE_REPO, binary=False):
-    old = gh_json(path, repo)
+def gh_put(path, content, message, repo=SITE_REPO, binary=False, token=None):
+    token = token if token is not None else (STAGING_PAT if repo == DRAFT_REPO else PAT)
+    token = str(token or '').strip()
+    if not token:
+        raise RuntimeError('GitHub write credential is not configured for the target repository')
+    old = gh_json(path, repo, token)
     body = {'message': message, 'content': base64.b64encode(content if binary else content.encode('utf-8')).decode()}
     if old and old.get('sha'):
         body['sha'] = old['sha']
     http('https://api.github.com/repos/' + repo + '/contents/' + path,
          data=json.dumps(body).encode(), method='PUT', headers={
-             'Authorization': 'Bearer ' + PAT, 'Accept': 'application/vnd.github+json',
+             'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json',
              'Content-Type': 'application/json', 'User-Agent': 'ForexinContentAgent'})
 
 
-def gh_text(path, repo=SITE_REPO):
-    item = gh_json(path, repo)
+def gh_text(path, repo=SITE_REPO, token=None):
+    if path.startswith('content-control/') and repo == SITE_REPO and token is None:
+        repo, token = DRAFT_REPO, STAGING_PAT
+    token = token if token is not None else (STAGING_PAT if repo == DRAFT_REPO else PAT)
+    item = gh_json(path, repo, token)
     if not item or 'content' not in item:
         return ''
     try:
         return base64.b64decode(item['content']).decode('utf-8')
     except Exception:
         return ''
+
+
+def validate_private_staging():
+    if not re.fullmatch(r'[0-9]+:[A-Za-z0-9_-]+', TOKEN):
+        raise RuntimeError('content Telegram credential is missing or invalid')
+    if not re.fullmatch(r'[1-9][0-9]*', CONTENT_ADMIN_CHAT_ID):
+        raise RuntimeError('a private one-to-one human reviewer is required')
+    if DRAFT_REPO.casefold() != EXPECTED_DRAFT_REPO.casefold():
+        raise RuntimeError('private staging repository is not the approved destination')
+    if not STAGING_PAT:
+        raise RuntimeError('private staging credential is not configured')
+    try:
+        raw = http(
+            'https://api.github.com/repos/' + EXPECTED_DRAFT_REPO,
+            headers={'Authorization': 'Bearer ' + STAGING_PAT,
+                     'Accept': 'application/vnd.github+json',
+                     'User-Agent': 'ForexinContentAgent'},
+            timeout=20,
+        )
+        metadata = json.loads(raw)
+    except Exception:
+        raise RuntimeError('private staging repository access check failed') from None
+    if not isinstance(metadata, dict):
+        raise RuntimeError('private staging repository response is invalid')
+    if (str(metadata.get('full_name', '')).casefold() != EXPECTED_DRAFT_REPO.casefold()
+            or metadata.get('private') is not True):
+        raise RuntimeError('approved staging repository must exist and be private')
+    permissions = metadata.get('permissions')
+    if not isinstance(permissions, dict) or permissions.get('push') is not True:
+        raise RuntimeError('private staging credential lacks repository write access')
+    return True
 
 
 def is_content_admin(chat_id):
@@ -316,20 +746,89 @@ def draft_keyboard(item, admin=False):
     if not package_id:
         return None
     buttons = [[{'text': '👁 مشاهده', 'callback_data': 'view:' + package_id}]]
-    buttons.append([{'text': '🔗 بازکردن پیش‌نویس',
-                     'url': f'https://github.com/{SITE_REPO}/blob/main/content-control/drafts/{package_id}.json'}])
-    if admin:
+    if admin and item.get('status') not in ('approved', 'published', 'rejected'):
         buttons.append([
             {'text': '✅ تأیید', 'callback_data': 'approve:' + package_id},
             {'text': '🚫 رد', 'callback_data': 'reject:' + package_id},
         ])
-        buttons.append([{'text': '✏️ اصلاح دستی',
-                         'url': f'https://github.com/{SITE_REPO}/edit/main/content-control/drafts/{package_id}.json'}])
     return {'inline_keyboard': buttons}
 
 
-def put_json(path, value, message, repo=SITE_REPO):
-    gh_put(path, json.dumps(value, ensure_ascii=False, indent=2), message, repo)
+def put_json(path, value, message, repo=DRAFT_REPO, token=None):
+    if path.startswith('content-control/'):
+        repo, token = DRAFT_REPO, STAGING_PAT
+    gh_put(path, json.dumps(value, ensure_ascii=False, indent=2), message, repo, token=token)
+
+
+def save_private_package(package):
+    save_package(package,
+                 lambda path: gh_text(path, DRAFT_REPO, STAGING_PAT),
+                 lambda path, value, message: put_json(path, value, message, DRAFT_REPO, STAGING_PAT))
+
+
+def approved_public_copy(package):
+    """Project a package onto explicitly approved public deliverable fields."""
+    source_in = package.get('source') or {}
+    article_in = package.get('article') or {}
+    seo_in = package.get('seo') or {}
+    podcast_in = package.get('podcast') or {}
+    video_in = package.get('short_video') or {}
+    quality_in = package.get('quality') or {}
+    def pick(mapping, fields):
+        return {key: json.loads(json.dumps(mapping[key], ensure_ascii=False))
+                for key in fields if key in mapping}
+
+    source = pick(source_in, ('type', 'media_type'))
+    source_url = _clean_public_source_url(source_in.get('url'))
+    if source_url:
+        source['url'] = source_url
+    media_path = str(source_in.get('media_path') or '')
+    if media_path.startswith('media/approved/') and '..' not in media_path.split('/'):
+        source['media_path'] = media_path
+        media_url = _clean_public_asset_url(source_in.get('media_url'), 'media/approved/')
+        expected = PUBLIC_SITE_BASE + media_path
+        if media_url == expected:
+            source['media_url'] = media_url
+
+    article = pick(article_in, ('title', 'description', 'excerpt', 'keywords', 'category', 'body'))
+    seo = pick(seo_in, ('title', 'description', 'slug', 'canonical_path', 'keywords', 'image_alt', 'hashtags'))
+    podcast = pick(podcast_in, ('script',))
+    podcast_url = _clean_public_asset_url(podcast_in.get('audio_url'), 'podcasts/')
+    if podcast_url:
+        podcast['audio_url'] = podcast_url
+    short_video = pick(video_in, ('hooks', 'script', 'duration_seconds', 'caption_overlay', 'cta', 'status', 'format', 'aspect_ratio'))
+    reel_url = _clean_public_asset_url(video_in.get('url'), 'reels/')
+    if reel_url:
+        short_video['url'] = reel_url
+    allowed_platform_fields = ('caption', 'text', 'description', 'title', 'hashtags', 'tags')
+    platforms = {
+        name: pick(item, allowed_platform_fields)
+        for name, item in (package.get('platforms') or {}).items()
+        if name in ('instagram', 'telegram', 'whatsapp', 'tiktok', 'youtube', 'linkedin', 'x')
+        and isinstance(item, dict)
+    }
+    result = pick(package, ('schema_version', 'id', 'slug', 'status', 'created_at', 'updated_at'))
+    result.update({
+        'source': source,
+        'article': article,
+        'seo': seo,
+        'podcast': podcast,
+        'short_video': short_video,
+        'platforms': platforms,
+        'quality': {'score': quality_in.get('score')} if isinstance(quality_in.get('score'), (int, float)) else {},
+    })
+    return result
+
+
+def save_public_package(package):
+    if package.get('status') not in ('approved', 'published') or not quality_gate_passed(package):
+        raise ValueError('public package save requires approval and a fully passing Quality Gate')
+    public_package = approved_public_copy(package)
+    public_put = lambda path, value, message: gh_put(
+        path, json.dumps(value, ensure_ascii=False, indent=2), message, SITE_REPO, token=PAT)
+    save_package(public_package,
+                 lambda path: gh_text(path, SITE_REPO, PAT),
+                 public_put)
 
 
 def state_load():
@@ -359,12 +858,11 @@ def update_priority(update):
 
 def record_failure(st, update_id, error):
     failures = st.setdefault('failures', [])
-    failures.insert(0, {'update_id': str(update_id), 'error': str(error)[:300], 'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'status': 'retry_pending'})
+    failures.insert(0, {'update_id': str(update_id), 'error': safe_error(error), 'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'status': 'retry_pending'})
     st['failures'] = failures[:50]
 
 
 def health_report(st):
-    drive = drive_archive.status()
     external = run_checks()
     report, failures, critical_failures = format_report(external)
     degraded = [x for x in failures if x not in critical_failures]
@@ -378,7 +876,7 @@ def health_report(st):
             f"Transcription key: {'✅' if GROQ else '⚠️ ندارد'}\n"
             f"آخرین offset: {st.get('offset', 0)}\n"
             f"خطاهای در صف بازبینی: {len(st.get('failures', []))}\n\n"
-            f"Google Drive: {'✅ فعال' if drive['enabled'] else '⚪ آماده‌سازی نشده (fallback GitHub)'}\n\n"
+            f"فضای خصوصی: {DRAFT_REPO} ({'✅ توکن تنظیم شده' if STAGING_PAT else '❌ توکن staging تنظیم نشده'})\n\n"
             'پردازش‌های شکست‌خورده در اجرای بعدی قابل بررسی هستند.')
 
 
@@ -643,35 +1141,48 @@ def make_audio(script):
     try:
         import asyncio, edge_tts
         script = normalize_fa_speech(str(script))
-        path = tempfile.mktemp(suffix='.mp3')
+        if not script:
+            return None
+        with tempfile.NamedTemporaryFile(suffix='.mp3', delete=False) as temp_audio:
+            path = temp_audio.name
         async def go():
-            await edge_tts.Communicate(script[:12000], 'fa-IR-DilaraNeural').save(path)
-        asyncio.run(go())
-        return Path(path).read_bytes() if Path(path).exists() else None
+            await edge_tts.Communicate(script, 'fa-IR-DilaraNeural', rate='-4%', pitch='+1Hz').save(path)
+        try:
+            asyncio.run(go())
+            return Path(path).read_bytes() if Path(path).exists() else None
+        finally:
+            Path(path).unlink(missing_ok=True)
     except Exception:
         return None
 
 
 def normalize_fa_speech(text):
     """Prepare spoken Persian without changing the display/article text."""
-    text = re.sub(r'[*_#`]+', '', text or '')
+    text = re.sub(r'https?://\S+', ' لینک ', text or '')
+    text = re.sub(r'\[([^\]]+)\]\([^)]*\)', r'\1', text)
+    text = re.sub(r'[*_#`]+', '', text)
     text = re.sub(r'\[([^\]]*)\]', r'، \1، ', text)
     text = re.sub(r'[()]', '،', text)
-    replacements = {
-        'Forex': 'فارکس', 'forex': 'فارکس', 'LIT': 'ال آی تی', 'Lit': 'ال آی تی',
-        'POI': 'پی او آی', 'BOS': 'بی او اس', 'CHOCH': 'چنج آو کاراکتر',
-        'FOMO': 'فومو', 'Imbalance': 'ایمبالانس', 'Order Block': 'اُردر بلاک',
-        'Premium': 'پریمیوم', 'Discount': 'دیسکانت', 'Sweep': 'سویپ',
-        'R:R': 'ریسک به بازده', '%': ' درصد ', '$': ' دلار ',
-    }
-    for source, spoken in replacements.items():
-        text = text.replace(source, spoken)
+    replacements = (
+        ('Order Block', 'اُردر بلاک'), ('Imbalance', 'ایمبالانس'),
+        ('Premium', 'پریمیوم'), ('Discount', 'دیسکانت'), ('CHOCH', 'چنج آو کاراکتر'),
+        ('FOMO', 'فومو'), ('Forex', 'فارکس'), ('LIT', 'ال آی تی'),
+        ('POI', 'پی او آی'), ('BOS', 'بی او اس'), ('Sweep', 'سویپ'),
+        ('R:R', 'ریسک به بازده'),
+    )
+    for source, spoken in replacements:
+        text = re.sub(re.escape(source), spoken, text, flags=re.IGNORECASE)
+    text = text.replace('%', ' درصد ').replace('$', ' دلار ')
     text = text.translate(str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹'))
-    text = re.sub(r'https?://\S+', ' لینک ', text)
-    return re.sub(r'\s+', ' ', text).strip()[:14000]
+    text = re.sub(r'\s*([:;—–])\s*', '، ', text)
+    text = re.sub(r'[•\*]+', '، ', text)
+    text = re.sub(r'\s+', ' ', text)
+    return text.strip()
 
 
 def handle_post(post):
+    if not CONTENT_ADMIN_CHAT_ID:
+        return 'review-admin-not-configured'
     chat = post.get('chat', {})
     username = (chat.get('username') or '').lower()
     if username not in BASE_NAMES: return 'ignored-channel'
@@ -699,7 +1210,7 @@ def handle_post(post):
         source += '\n\nتحلیل بصری آموزشی:\n' + image_analysis
     if not transcript and not caption and not image_text: return 'no-text'
     article = make_article(source, transcript)
-    if not article: return 'generation-failed'
+    if not article: raise RetryableIntakeError('article generation returned no draft')
     slug = slugify(article.get('slug'))
     audio = make_audio(article.get('podcast_script', ''))
     reel_audio = make_audio(article.get('reel_script') or article.get('podcast_script', ''))
@@ -708,7 +1219,7 @@ def handle_post(post):
     preview_audio_path = ''
     if audio:
         preview_audio_path = 'content-control/previews/' + slug + '.mp3'
-        gh_put(preview_audio_path, audio, 'Store podcast preview: ' + slug, SITE_REPO, binary=True)
+        gh_put(preview_audio_path, audio, 'Store podcast preview: ' + slug, DRAFT_REPO, binary=True, token=STAGING_PAT)
     package = make_package(article, source_link, source, transcript or image_text, audio_url)
     package.setdefault('review', {})['required'] = True
     package['review']['state'] = 'waiting_for_telegram_review'
@@ -719,7 +1230,7 @@ def handle_post(post):
         reel = render_image_reel(media, reel_audio, article.get('reel_script') or article.get('podcast_script', ''))
         if reel:
             reel_path = 'content-control/previews/' + slug + '.mp4'
-            gh_put(reel_path, reel, 'Render educational reel: ' + slug, SITE_REPO, binary=True)
+            gh_put(reel_path, reel, 'Render educational reel: ' + slug, DRAFT_REPO, binary=True, token=STAGING_PAT)
             package.setdefault('short_video', {})['status'] = 'rendered'
             package['short_video']['preview_path'] = reel_path
             package['short_video']['format'] = 'mp4'
@@ -727,37 +1238,190 @@ def handle_post(post):
     if media and name == 'channel-image.jpg':
         media_path = 'content-control/previews/media/' + __import__('hashlib').sha256(media).hexdigest()[:20] + '.jpg'
         compact = compact_image(media)
-        gh_put(media_path, compact, 'Store compact Base image preview: ' + slug, SITE_REPO, binary=True)
+        gh_put(media_path, compact, 'Store compact Base image preview: ' + slug, DRAFT_REPO, binary=True, token=STAGING_PAT)
         package.setdefault('source', {})['type'] = 'channel-image-ocr'
         package['source']['preview_path'] = media_path
-        package['source']['preview_url'] = 'https://github.com/' + SITE_REPO + '/blob/main/' + media_path
         package['source']['ocr_text'] = image_text[:12000]
         package['source']['image_analysis'] = image_analysis[:8000]
     score_package(package)
-    save_package(package, lambda path: gh_text(path, SITE_REPO),
-                 lambda path, value, message: put_json(path, value, message, SITE_REPO))
+    save_package(package, lambda path: gh_text(path, DRAFT_REPO, STAGING_PAT),
+                 lambda path, value, message: put_json(path, value, message, DRAFT_REPO, STAGING_PAT))
     preview_package(CONTENT_ADMIN_CHAT_ID, package, article, audio, reel, media if name == 'channel-image.jpg' else None)
     return 'preview-ready:' + slug + (':audio' if audio else ':text-only') + ':awaiting-approval'
+
+
+def _private_queue_fetch(path):
+    if path != private_intake_queue.QUEUE_PATH:
+        raise ValueError('unexpected private queue path')
+    url = 'https://api.github.com/repos/' + EXPECTED_DRAFT_REPO + '/contents/' + path
+    try:
+        raw = http(url, headers={'Authorization': 'Bearer ' + STAGING_PAT,
+                                'Accept': 'application/vnd.github+json',
+                                'User-Agent': 'ForexinContentAgent'}, timeout=30)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return ''
+        raise RuntimeError(f'private queue fetch failed (HTTP {exc.code})') from None
+    except Exception:
+        raise RuntimeError('private queue fetch failed') from None
+    try:
+        item = json.loads(raw)
+        if item.get('encoding') != 'base64' or not isinstance(item.get('content'), str):
+            raise ValueError('missing base64 content')
+        content = ''.join(item['content'].split())
+        return base64.b64decode(content, validate=True).decode('utf-8')
+    except Exception:
+        raise RuntimeError('private queue response is invalid') from None
+
+
+def _private_queue_put(path, value, message):
+    if path != private_intake_queue.QUEUE_PATH:
+        raise ValueError('unexpected private queue path')
+    put_json(path, value, message, EXPECTED_DRAFT_REPO, STAGING_PAT)
+
+
+def _process_private_queue_job(job):
+    update = job.get('update') or {}
+    if job.get('kind') == 'private_message':
+        message = update.get('message') or {}
+        if not is_content_admin(message.get('chat', {}).get('id')):
+            return 'private-message-ignored'
+        processed = process_private_upload(
+            message, {}, file_bytes, transcribe, make_article,
+            lambda path: gh_text(path, EXPECTED_DRAFT_REPO, STAGING_PAT),
+            lambda path, value, text: put_json(path, value, text, EXPECTED_DRAFT_REPO, STAGING_PAT),
+            tg_send, MAIN_MENU,
+            lambda path, data, text: gh_put(path, data, text, EXPECTED_DRAFT_REPO,
+                                            binary=True, token=STAGING_PAT),
+            vision_analyze, None, None, make_audio, render_image_reel,
+            tg_upload, preview_package, request_id=job.get('update_id'))
+        return 'private-intake-processed' if processed else 'private-intake-ignored'
+    if job.get('kind') == 'channel_post':
+        post = update.get('channel_post')
+        return handle_post(post) if post else 'channel-post-ignored'
+    return 'unknown-private-intake-kind'
+
+
+def _private_queue_worker():
+    try:
+        PRIVATE_QUEUE_WAKE.clear()
+        try:
+            with PRIVATE_QUEUE_WRITE_LOCK:
+                interrupted = private_intake_queue.recover_interrupted(
+                    _private_queue_fetch, _private_queue_put)
+        except Exception as exc:
+            print('private-queue-recovery-failed:', safe_error(exc))
+            return
+        for item in interrupted:
+            tg_send(CONTENT_ADMIN_CHAT_ID,
+                    '⚠️ پردازش خصوصی نیمه‌تمام و قرنطینه شد؛ برای جلوگیری از تکرار، خودکار اجرا نمی‌شود. '
+                    'پیش‌نویس مخزن خصوصی را بررسی کنید و در صورت نیاز پیام را دوباره بفرستید. شناسه: '
+                    + str(item.get('update_id', 'نامشخص')))
+
+        while True:
+            if PRIVATE_QUEUE_STOP.is_set():
+                break
+            try:
+                with PRIVATE_QUEUE_WRITE_LOCK:
+                    if PRIVATE_QUEUE_STOP.is_set():
+                        break
+                    job = private_intake_queue.claim_next(
+                        _private_queue_fetch, _private_queue_put)
+            except Exception as exc:
+                print('private-queue-claim-failed:', safe_error(exc))
+                PRIVATE_QUEUE_WAKE.wait(timeout=10)
+                PRIVATE_QUEUE_WAKE.clear()
+                continue
+            if job is not None:
+                try:
+                    result = _process_private_queue_job(job)
+                except TelegramUploadOutcomeUnknownError as exc:
+                    try:
+                        with PRIVATE_QUEUE_WRITE_LOCK:
+                            quarantined = private_intake_queue.quarantine(
+                                job.get('update_id'), safe_error(exc),
+                                _private_queue_fetch, _private_queue_put)
+                    except Exception as persist_exc:
+                        print('private-queue-quarantine-failed:', safe_error(persist_exc))
+                        break
+                    if quarantined:
+                        tg_send(CONTENT_ADMIN_CHAT_ID,
+                                '⚠️ نتیجه ارسال رسانهٔ پیش‌نمایش در تلگرام نامشخص است؛ برای جلوگیری از ارسال تکراری، '
+                                'پردازش خودکار قرنطینه شد. پیش‌نویس خصوصی و پیام‌های مدیر را بررسی کنید. شناسه: '
+                                + str(job.get('update_id', 'نامشخص')))
+                    continue
+                except Exception as exc:
+                    try:
+                        with PRIVATE_QUEUE_WRITE_LOCK:
+                            failed = private_intake_queue.fail(
+                                job.get('update_id'), safe_error(exc),
+                                _private_queue_fetch, _private_queue_put)
+                    except Exception as persist_exc:
+                        print('private-queue-failure-state-save-failed:', safe_error(persist_exc))
+                        break
+                    if failed and failed.get('status') == 'failed':
+                        tg_send(CONTENT_ADMIN_CHAT_ID,
+                                '⚠️ پردازش خصوصی پس از چند تلاش ناموفق متوقف شد؛ هیچ محتوایی منتشر نشده است. '
+                                'شناسه: ' + str(job.get('update_id', 'نامشخص')))
+                    continue
+                try:
+                    with PRIVATE_QUEUE_WRITE_LOCK:
+                        private_intake_queue.complete(
+                            job.get('update_id'), result,
+                            _private_queue_fetch, _private_queue_put)
+                except Exception as exc:
+                    # The operation may already have created a private draft;
+                    # leave it processing so the next run quarantines it.
+                    print('private-queue-completion-unknown:', safe_error(exc))
+                    break
+                continue
+
+            try:
+                with PRIVATE_QUEUE_WRITE_LOCK:
+                    delay = private_intake_queue.seconds_until_next_retry(_private_queue_fetch)
+            except Exception as exc:
+                print('private-queue-schedule-failed:', safe_error(exc))
+                break
+            if delay is None:
+                if PRIVATE_QUEUE_WAKE.is_set():
+                    PRIVATE_QUEUE_WAKE.clear()
+                    continue
+                break
+            PRIVATE_QUEUE_WAKE.wait(timeout=max(1, min(float(delay), 60)))
+            PRIVATE_QUEUE_WAKE.clear()
+    finally:
+        PRIVATE_QUEUE_WORKER_DONE.set()
+        PRIVATE_QUEUE_WORKER_LOCK.release()
+        if PRIVATE_QUEUE_WAKE.is_set() and not PRIVATE_QUEUE_STOP.is_set():
+            start_private_queue_worker()
+
+
+def start_private_queue_worker():
+    if PRIVATE_QUEUE_STOP.is_set():
+        return False
+    PRIVATE_QUEUE_WAKE.set()
+    if not PRIVATE_QUEUE_WORKER_LOCK.acquire(blocking=False):
+        return False
+    PRIVATE_QUEUE_WORKER_DONE.clear()
+    threading.Thread(target=_private_queue_worker,
+                     name='private-content-queue-worker', daemon=True).start()
+    return True
 
 
 def process_once(updates_override=None):
     st = state_load(); offset = int(st.get('offset', 0))
     if updates_override is None:
         try:
-            identity = tg('getMe').get('result', {})
-            print('telegram-identity:', identity.get('username', ''), identity.get('id', ''))
-        except Exception as exc:
-            print('telegram-identity-failed:', str(exc)[:180])
-        try:
             # Keep a short long-poll so a scheduled runner can receive new
             # messages promptly instead of checking Telegram only once per run.
             updates = tg('getUpdates', {'offset': offset + 1, 'timeout': 3, 'allowed_updates': json.dumps(['message', 'callback_query', 'channel_post'])}).get('result', [])
         except Exception as exc:
-            print('telegram-poll-failed:', str(exc)[:200])
+            print('telegram-poll-failed:', safe_error(exc))
             return
     else:
         updates = list(updates_override or [])
     results = []
+    queued_intake = False
     for u in sorted(updates, key=update_priority):
         st['offset'] = max(int(st.get('offset', 0)), int(u.get('update_id', 0)))
         msg = u.get('message') or {}
@@ -768,12 +1432,17 @@ def process_once(updates_override=None):
                 tg_send(msg['chat']['id'], 'یکی از گزینه‌های زیر را انتخاب کنید:', MAIN_MENU)
                 results.append('private-start')
                 continue
+            chat_id = msg['chat']['id']
+            if not is_content_admin(chat_id):
+                tg_send(chat_id, '⛔ دریافت محتوا و مشاهده پیش‌نویس‌ها فقط برای مدیر مجاز است.', MAIN_MENU)
+                results.append('private-unauthorized')
+                continue
             if text == '/status':
                 tg_send(msg['chat']['id'], '✅ کارخانه محتوا فعال است و حداکثر هر ۵ دقیقه کانال Base را بررسی می‌کند.')
                 results.append('private-status')
                 continue
             if text in ('/control', '/drafts'):
-                index = load_index(lambda path: gh_text(path, SITE_REPO))
+                index = load_index(lambda path: gh_text(path, DRAFT_REPO, STAGING_PAT))
                 if text == '/control':
                     tg_send(msg['chat']['id'], summary(index))
                 else:
@@ -781,7 +1450,7 @@ def process_once(updates_override=None):
                     if rows:
                         lines = ['📝 آخرین پیش‌نویس‌ها:'] + [
                             f"• {x.get('title','بدون عنوان')} | {x.get('status','draft')} | امتیاز {x.get('score',0)}\n"
-                            f"🔗 https://github.com/{SITE_REPO}/blob/main/content-control/drafts/{x.get('id','')}.json"
+                            f"🔒 ذخیره خصوصی | شناسه {x.get('id','')}"
                             for x in rows]
                         tg_send(msg['chat']['id'], '\n'.join(lines))
                     else:
@@ -789,28 +1458,13 @@ def process_once(updates_override=None):
                 results.append('private-control')
                 continue
             chat_id = msg['chat']['id']
-            tg_send(chat_id, '⏳ دریافت شد؛ پردازش در صف امن شروع می‌شود و پاسخ نهایی همین‌جا ارسال خواهد شد.', MAIN_MENU)
-
-            def run_private_intake(update=msg, update_id=u.get('update_id')):
-                # Serialize GitHub/Drive writes while keeping Telegram polling free.
-                with PRIVATE_INTAKE_LOCK:
-                    try:
-                        process_private_upload(update, st, file_bytes, transcribe, make_article,
-                            lambda path: gh_text(path, SITE_REPO),
-                            lambda path, value, message: put_json(path, value, message, SITE_REPO),
-                            tg_send, MAIN_MENU,
-                            lambda path, data, message: gh_put(path, data, message, SITE_REPO, binary=True),
-                            vision_analyze,
-                            lambda path, data, category: drive_archive.upload_bytes(path, data, {
-                                'image': 'image/jpeg', 'audio': 'audio/mpeg', 'video': 'video/mp4'
-                            }.get(category, 'application/octet-stream')),
-                            drive_archive.upload_json, make_audio, render_image_reel, tg_upload, preview_package)
-                    except Exception as exc:
-                        record_failure(st, update_id, exc)
-                        tg_send(update['chat']['id'], '⚠️ پردازش ناموفق شد و خطا برای بررسی ثبت شد. لطفاً دوباره ارسال کنید.', MAIN_MENU)
-
-            threading.Thread(target=run_private_intake, name='private-content-intake', daemon=True).start()
+            with PRIVATE_QUEUE_WRITE_LOCK:
+                created = private_intake_queue.enqueue(
+                    u, 'private_message', _private_queue_fetch, _private_queue_put)
+            if created:
+                tg_send(chat_id, '⏳ پیام به صف خصوصی پایدار ثبت شد؛ پس از پردازش پاسخ نهایی همین‌جا ارسال می‌شود.', MAIN_MENU)
             results.append('private-intake-queued')
+            queued_intake = True
             continue
         callback = u.get('callback_query')
         if callback:
@@ -821,9 +1475,17 @@ def process_once(updates_override=None):
             except Exception:
                 pass
             chat_id = callback.get('message', {}).get('chat', {}).get('id')
+            callback_chat = callback.get('message', {}).get('chat', {})
+            callback_user_id = callback.get('from', {}).get('id')
             data = callback.get('data', '')
+            if (callback_chat.get('type') != 'private'
+                    or not is_content_admin(chat_id)
+                    or str(callback_user_id or '') != str(chat_id or '')):
+                tg_send(chat_id, '⛔ این ربات و پیش‌نویس‌های خصوصی فقط برای مدیر مجاز است.', MAIN_MENU)
+                results.append('callback-unauthorized')
+                continue
             # Give the admin visible feedback immediately; the selected report
-            # may still need GitHub/Drive/RSS work below.
+            # may still need GitHub/RSS work below.
             if data not in ('main', 'help', 'commands', 'intake-text', 'intake-image', 'intake-video', 'intake-audio', 'intake-document'):
                 tg_send(chat_id, '⏳ درخواست دریافت شد؛ پاسخ در حال آماده‌سازی است...')
             if data == 'quality-panel':
@@ -855,7 +1517,7 @@ def process_once(updates_override=None):
                     tg_send(chat_id, '📝 آخرین پیش‌نویس‌ها:', MAIN_MENU)
                     for row in rows:
                         text_out = (f"• {row.get('title','بدون عنوان')}\nوضعیت: {row.get('status','draft')} | امتیاز: {row.get('score',0)}\n"
-                                    f"🔗 https://github.com/{SITE_REPO}/blob/main/content-control/drafts/{row.get('id','')}.json")
+                                    f"🔒 پیش‌نویس خصوصی | شناسه {row.get('id','')}")
                         tg_send(chat_id, text_out, draft_keyboard(row, is_content_admin(chat_id)))
             elif data.startswith(('view:', 'approve:', 'reject:')):
                 action, package_id = data.split(':', 1)
@@ -874,34 +1536,65 @@ def process_once(updates_override=None):
                                 'وضعیت: ' + str(package.get('status', 'draft')) + '\n' +
                                 'کاورها: ' + str(len(package.get('visuals', {}).get('assets', {}))) + ' قالب آماده تولید\n' +
                                 'وضعیت کاور: ' + str(package.get('visuals', {}).get('status', 'pending')) + '\n\n' +
-                                f"🔗 فایل کامل: https://github.com/{SITE_REPO}/blob/main/content-control/drafts/{package_id}.json")
+                                '🔒 فایل‌ها و متن کامل در مخزن خصوصی هستند؛ هنوز منتشر نشده‌اند.')
                     tg_send(chat_id, text_out[:3900], draft_keyboard({'id': package_id, 'status': package.get('status')}, is_content_admin(chat_id)))
-                elif not is_content_admin(chat_id):
-                    tg_send(chat_id, '⛔ این عملیات فقط برای مدیر مرکز محتوا فعال است.', MAIN_MENU)
+                elif package.get('status') == 'published':
+                    if action == 'approve':
+                        try:
+                            save_public_package(package)
+                            tg_send(chat_id, '✅ این بسته قبلاً منتشر شده است؛ نسخه تأییدشده در مخزن عمومی همگام شد و ارسال کانال تکرار نمی‌شود.', MAIN_MENU)
+                        except Exception as exc:
+                            tg_send(chat_id, '⚠️ انتشار قبلاً انجام شده، اما همگام‌سازی مخزن کامل نشد. نوع خطا: ' + safe_error(exc), MAIN_MENU)
+                    else:
+                        tg_send(chat_id, 'ℹ️ این بسته قبلاً منتشر شده و دیگر قابل رد نیست.', MAIN_MENU)
+                elif action == 'reject':
+                    if package.get('status') == 'approved':
+                        tg_send(chat_id, '⛔ این بسته تأیید شده؛ برای جلوگیری از وضعیت مبهم، اینجا قابل رد نیست.', MAIN_MENU)
+                    else:
+                        package = set_status(package, 'rejected', str(chat_id))
+                        save_private_package(package)
+                        tg_send(chat_id, '✅ پیش‌نویس رد شد و فقط در مخزن خصوصی باقی ماند.', MAIN_MENU)
+                elif package.get('status') == 'rejected':
+                    tg_send(chat_id, '⛔ این پیش‌نویس قبلاً رد شده است و قابل تأیید نیست.', MAIN_MENU)
                 else:
-                    new_status = 'approved' if action == 'approve' else 'rejected'
                     try:
-                        if new_status == 'approved':
-                            package = publish_approved_package(package)
-                        set_status(package, new_status, str(chat_id))
+                        assets = _verify_private_assets(package)
+                        score_package(package)
+                        if not quality_gate_passed(package):
+                            save_private_package(package)
+                            raise ValueError('quality gate incomplete or blocked after private asset verification')
+                        if package.get('status') != 'approved':
+                            package = set_status(package, 'approved', str(chat_id))
+                            package.setdefault('publishing', {}).setdefault('telegram_text_chunks_sent', [])
+                            package['publishing'].setdefault('telegram', 'pending')
+                            save_private_package(package)
+                        if package.get('publishing', {}).get('website') != 'published':
+                            package = publish_approved_package(package, assets=assets)
+                            save_private_package(package)
+                        package = publish_channel_package(package, save_private_package, assets=assets)
+                        package = set_status(package, 'published', str(chat_id))
+                        package.setdefault('review', {})['state'] = 'published'
+                        save_private_package(package)
+                        save_public_package(package)
                     except ValueError as exc:
-                        tg_send(chat_id, '⛔ تأیید مسدود شد. ابتدا Quality Gate را اصلاح کنید.\n' + str(package.get('quality', {}).get('audit', {}).get('warnings', [])), MAIN_MENU)
+                        tg_send(chat_id, '⛔ تأیید متوقف شد؛ کنترل کیفیت یا رسانهٔ خصوصی ناموفق بود.\n' +
+                                str(package.get('quality', {}).get('audit', {}).get('warnings', [])), MAIN_MENU)
                         continue
                     except Exception as exc:
-                        tg_send(chat_id, '⚠️ انتشار پس از تأیید ناموفق شد و وضعیت پیش‌نویس تغییر نکرد.\n' + str(exc)[:500], MAIN_MENU)
+                        try:
+                            save_private_package(package)
+                        except Exception:
+                            pass
+                        tg_send(chat_id, '⚠️ فرایند تأیید/انتشار کامل نشد. نوع خطا: ' + safe_error(exc) +
+                                '\nاگر نتیجهٔ ارسال کانال نامشخص است، ارسال مجدد خودکار مسدود شده؛ ابتدا پیام‌های کانال را بررسی و سپس ledger خصوصی را بازبینی کنید.', MAIN_MENU)
                         continue
-                    save_package(package, lambda path: gh_text(path, SITE_REPO), lambda path, value, message: put_json(path, value, message, SITE_REPO))
-                    label = 'تأیید شد' if new_status == 'approved' else 'رد شد'
-                    tg_send(chat_id, f'✅ پیش‌نویس {label}.\nوضعیت جدید: {new_status}', MAIN_MENU)
+                    tg_send(chat_id, '✅ بسته تأیید و در وب‌سایت، مخزن عمومی و کانال منتشر شد.', MAIN_MENU)
             elif data == 'status':
                 tg_send(chat_id, '✅ کارخانه محتوا فعال است و کانال Base را در اجرای بعدی بررسی می‌کند.', MAIN_MENU)
-            elif data == 'drive-status':
-                drive = drive_archive.status()
-                tg_send(chat_id, ('☁️ وضعیت Google Drive\n\n'
-                                  f"حالت: {drive['mode']}\n"
-                                  f"پوشه اصلی: {'✅ تنظیم شده' if drive['root_folder_configured'] else '❌ تنظیم نشده'}\n"
-                                  f"Credential: {'✅ تنظیم شده' if drive['credentials_configured'] else '❌ تنظیم نشده'}\n\n"
-                                  'تا زمان تکمیل Credential، ذخیره‌سازی GitHub بدون وقفه ادامه دارد.'), CONTROL_MENU)
+            elif data == 'storage-status':
+                tg_send(chat_id, (f'🔐 فضای خصوصی پیش‌نویس‌ها\n\nمخزن: {DRAFT_REPO}\n'
+                                  f"توکن staging: {'✅ تنظیم شده' if STAGING_PAT else '❌ تنظیم نشده'}\n"
+                                  'پیش‌نویس‌ها تا تأیید انسانی عمومی نمی‌شوند.'), CONTROL_MENU)
             elif data == 'health':
                 tg_send(chat_id, '⏱ بررسی سلامت سایت و سرویس‌ها شروع شد؛ نتیجه تا چند لحظه دیگر ارسال می‌شود.', CONTROL_MENU)
                 threading.Thread(
@@ -1076,25 +1769,50 @@ def process_once(updates_override=None):
             continue
         post = u.get('channel_post')
         if post:
-            key = str(u['update_id'])
-            if key not in st.get('seen', []):
-                try:
-                    results.append(handle_post(post))
-                    st.setdefault('seen', []).append(key)
-                except Exception as exc:
-                    record_failure(st, u.get('update_id'), exc)
-                    results.append('failed:' + str(exc)[:80])
+            with PRIVATE_QUEUE_WRITE_LOCK:
+                created = private_intake_queue.enqueue(
+                    u, 'channel_post', _private_queue_fetch, _private_queue_put)
+            results.append('channel-post-queued' if created else 'channel-post-already-queued')
+            queued_intake = True
     if updates:
         state_save(st)
+    if queued_intake:
+        start_private_queue_worker()
     print('content-agent', len(updates), results)
 
 
 def main():
-    """Poll for the duration of one Actions slot, then exit cleanly."""
-    deadline = time.monotonic() + int(os.environ.get('CONTENT_RUN_SECONDS', '290'))
+    """Validate private storage, resume queued work, then exit gracefully."""
+    try:
+        validate_private_staging()
+    except Exception as exc:
+        print('content-agent-startup-blocked:', safe_error(exc))
+        raise SystemExit(1)
+    PRIVATE_QUEUE_STOP.clear()
+    start_private_queue_worker()
+    deadline = time.monotonic() + int(os.environ.get('CONTENT_RUN_SECONDS', '19800'))
     while time.monotonic() < deadline:
-        process_once()
+        try:
+            process_once()
+        except Exception as exc:
+            print('content-agent-cycle-failed:', safe_error(exc))
         time.sleep(1)
+    grace = int(os.environ.get('CONTENT_SHUTDOWN_GRACE_SECONDS', '480'))
+    with PRIVATE_QUEUE_WRITE_LOCK:
+        PRIVATE_QUEUE_STOP.set()
+    PRIVATE_QUEUE_WAKE.set()
+    if not PRIVATE_QUEUE_WORKER_DONE.wait(timeout=max(0, grace)):
+        try:
+            with PRIVATE_QUEUE_WRITE_LOCK:
+                interrupted = private_intake_queue.recover_interrupted(
+                    _private_queue_fetch, _private_queue_put)
+            for item in interrupted:
+                tg_send(CONTENT_ADMIN_CHAT_ID,
+                        '⚠️ پردازش هنگام shutdown از مهلت تخلیه عبور کرد و برای جلوگیری از replay قرنطینه شد. '
+                        'پیش‌نویس خصوصی را بررسی کنید. شناسه: ' + str(item.get('update_id', 'نامشخص')))
+        except Exception as exc:
+            print('private-queue-shutdown-quarantine-failed:', safe_error(exc))
+        print('private-queue-worker-still-active-at-shutdown: in-flight work was quarantined when possible')
 
 
 if __name__ == '__main__': main()

@@ -24,12 +24,12 @@ def telegram(secret):
     if not isinstance(payload, dict):
         return jsonify(ok=False, error='invalid json'), 400
     try:
-        # process_once acknowledges callback queries before any slow GitHub,
-        # Drive, RSS, OCR, or LLM operation.
+        # process_once acknowledges callback queries before slow GitHub, RSS,
+        # OCR, or LLM operations.
         content_agent.process_once([payload])
         return jsonify(ok=True), 200
     except Exception as exc:
-        print('content-webhook-failed:', str(exc)[:300])
+        print('content-webhook-failed:', content_agent.safe_error(exc))
         return jsonify(ok=False), 500
 
 

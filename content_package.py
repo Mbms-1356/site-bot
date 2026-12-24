@@ -132,9 +132,10 @@ def score_package(package: Dict[str, Any]) -> int:
     checks['risk_language'] = audit['passed']
     passed = sum(bool(v) for v in checks.values())
     total = max(len(checks), 1)
-    score = round(100 * passed / total)
+    score = min(round(100 * passed / total), int(audit.get('score', 0)))
     package.setdefault('quality', {})['score'] = score
     package['quality']['audit'] = audit
-    package['quality']['needs_review'] = score < 90 or audit['blocked']
+    package['quality']['needs_review'] = (
+        score < 90 or audit['blocked'] or not all(audit.get('checks', {}).values()))
     package['quality']['blocked'] = audit['blocked']
     return score

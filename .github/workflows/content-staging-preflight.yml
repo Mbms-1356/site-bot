@@ -1,0 +1,60 @@
+name: content-staging-preflight
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify-private-staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      GH_STAGING_PAT: ${{ secrets.GH_STAGING_PAT }}
+    steps:
+      - name: Verify private staging credential without exposing it
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          import urllib.error
+          import urllib.request
+
+          token = os.environ.get('GH_STAGING_PAT', '').strip()
+          if not token:
+              print('FAIL: GH_STAGING_PAT is not configured.')
+              sys.exit(1)
+          if not re.fullmatch(r'(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})', token):
+              print('FAIL: GH_STAGING_PAT does not match a supported GitHub personal-token format.')
+              sys.exit(1)
+
+          request = urllib.request.Request(
+              'https://api.github.com/repos/Mbms-1356/mahdi-',
+              headers={
+                  'Authorization': 'Bearer ' + token,
+                  'Accept': 'application/vnd.github+json',
+                  'X-GitHub-Api-Version': '2022-11-28',
+                  'User-Agent': 'content-staging-preflight',
+              },
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  metadata = json.loads(response.read())
+          except urllib.error.HTTPError as error:
+              print('FAIL: GitHub denied repository metadata access (HTTP {}).'.format(error.code))
+              sys.exit(1)
+          except Exception as error:
+              print('FAIL: GitHub metadata request failed ({}).'.format(type(error).__name__))
+              sys.exit(1)
+
+          if metadata.get('full_name', '').lower() != 'mbms-1356/mahdi-':
+              print('FAIL: credential resolved to an unexpected repository.')
+              sys.exit(1)
+          if metadata.get('private') is not True:
+              print('FAIL: approved staging repository is not private.')
+              sys.exit(1)
+          if not (metadata.get('permissions') or {}).get('push'):
+              print('FAIL: credential lacks write access to the approved private repository.')
+              sys.exit(1)
+          print('PASS: GH_STAGING_PAT can write to the approved private staging repository.')
+          PY

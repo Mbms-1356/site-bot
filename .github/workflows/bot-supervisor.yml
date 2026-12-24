@@ -5,7 +5,7 @@ on:
     workflows: [signals, run2, content-agent]
     types: [completed]
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '23 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -31,14 +31,25 @@ jobs:
           set -euo pipefail
           repo="${{ github.repository }}"
 
+          ALERT_TOKEN="$(printf '%s' "${ALERT_TOKEN:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          if [[ "$ALERT_TOKEN" =~ [[:space:]] ]]; then
+            echo 'Telegram alert skipped: token contains internal whitespace'
+            ALERT_TOKEN=""
+          fi
+          ALERT_CHAT_ID="$(printf '%s' "${ALERT_CHAT_ID:-227491135}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+
           send_alert() {
             local text="$1"
-            local chat_id="${ALERT_CHAT_ID:-227491135}"
-            if [[ -z "${ALERT_TOKEN}" ]]; then
-              echo 'Telegram alert skipped: TOKEN_SIGNALS is not configured'
+            if [[ ! "${ALERT_TOKEN:-}" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; then
+              echo 'Telegram alert skipped: token is missing or has invalid format'
               return 0
             fi
-            payload=$(jq -nc --arg chat "${chat_id}" --arg message "${text}" \
+            if [[ ! "${ALERT_CHAT_ID:-}" =~ ^-?[0-9]+$ ]]; then
+              echo 'Telegram alert skipped: chat ID is missing or invalid'
+              return 0
+            fi
+            local payload
+            payload=$(jq -nc --arg chat "$ALERT_CHAT_ID" --arg message "$text" \
               '{chat_id:$chat,text:$message,disable_web_page_preview:true}')
             curl -fsS --max-time 20 \
               -X POST "https://api.telegram.org/bot${ALERT_TOKEN}/sendMessage" \
@@ -46,26 +57,60 @@ jobs:
               || echo 'Telegram alert delivery failed; monitoring continues'
           }
 
-          if [[ -n "${EVENT_WORKFLOW}" ]]; then
-            workflows=("${EVENT_WORKFLOW}")
+          if [[ -n "${EVENT_WORKFLOW:-}" ]]; then
+            workflows=("$EVENT_WORKFLOW")
           else
             workflows=(signals run2 content-agent)
           fi
 
           for workflow in "${workflows[@]}"; do
-            active=$(gh run list --repo "$repo" --workflow "$workflow" --status in_progress --json databaseId --jq 'length')
-            queued=$(gh run list --repo "$repo" --workflow "$workflow" --status queued --json databaseId --jq 'length')
+            case "$workflow" in
+              signals|run2|content-agent) ;;
+              *) echo "Ignoring unknown workflow name"; continue ;;
+            esac
+
+            workflow_path=".github/workflows/${workflow}.yml"
+            if ! workflows_json=$(gh workflow list --all --repo "$repo" --json name,path,state); then
+              echo "Could not read workflow state for $workflow"
+              send_alert "⚠️ ناظر Forexin نتوانست وضعیت workflow «${workflow}» را بررسی کند."
+              continue
+            fi
+            workflow_state=$(jq -r --arg path "$workflow_path" \
+              '[.[] | select(.path == $path) | .state][0] // empty' <<<"$workflows_json")
+            if [[ -z "$workflow_state" ]]; then
+              echo "Workflow not found: $workflow"
+              continue
+            fi
+            if [[ "$workflow_state" != "active" ]]; then
+              echo "Skipping $workflow because it is not active (state=$workflow_state)"
+              continue
+            fi
+
+            if ! active=$(gh run list --repo "$repo" --workflow "$workflow" --status in_progress --json databaseId --jq 'length'); then
+              echo "Could not read active run state for $workflow"
+              send_alert "⚠️ ناظر Forexin نتوانست اجرای فعال workflow «${workflow}» را بررسی کند؛ برای جلوگیری از اجرای تکراری dispatch انجام نشد."
+              continue
+            fi
+            if ! queued=$(gh run list --repo "$repo" --workflow "$workflow" --status queued --json databaseId --jq 'length'); then
+              echo "Could not read queued run state for $workflow"
+              send_alert "⚠️ ناظر Forexin نتوانست صف workflow «${workflow}» را بررسی کند؛ برای جلوگیری از اجرای تکراری dispatch انجام نشد."
+              continue
+            fi
             if [[ "$active" == "0" && "$queued" == "0" ]]; then
               echo "Starting $workflow"
-              gh workflow run "$workflow.yml" --repo "$repo" --ref main
-              if [[ -n "${EVENT_CONCLUSION}" && "${EVENT_CONCLUSION}" != "success" ]]; then
-                send_alert "$(printf '⚠️ هشدار Forexin\n\nWorkflow «%s» با وضعیت «%s» پایان یافت و اجرای جایگزین به‌صورت خودکار آغاز شد.\n\nزمان: %s' "$workflow" "$EVENT_CONCLUSION" "$(date -u '+%Y-%m-%d %H:%M UTC')")"
+              if ! gh workflow run "$workflow.yml" --repo "$repo" --ref main; then
+                echo "Dispatch failed for $workflow; monitoring continues"
+                send_alert "⚠️ ناظر Forexin نتوانست اجرای جایگزین workflow «${workflow}» را آغاز کند."
+                continue
+              fi
+              if [[ -n "${EVENT_CONCLUSION:-}" && "${EVENT_CONCLUSION}" != "success" ]]; then
+                send_alert "$(printf '⚠️ هشدار Forexin\n\nWorkflow «%s» با وضعیت «%s» پایان یافت و اجرای جایگزین آغاز شد.\n\nزمان: %s' "$workflow" "$EVENT_CONCLUSION" "$(date -u '+%Y-%m-%d %H:%M UTC')")"
               else
                 send_alert "$(printf '🔄 اطلاع مانیتورینگ Forexin\n\nWorkflow «%s» فعال نبود و ناظر اجرای جدید را آغاز کرد.\n\nزمان: %s' "$workflow" "$(date -u '+%Y-%m-%d %H:%M UTC')")"
               fi
             else
               echo "$workflow already active or queued (active=$active queued=$queued)"
-              if [[ "${EVENT_WORKFLOW}" == "$workflow" && -n "${EVENT_CONCLUSION}" && "${EVENT_CONCLUSION}" != "success" ]]; then
+              if [[ "${EVENT_WORKFLOW:-}" == "$workflow" && -n "${EVENT_CONCLUSION:-}" && "${EVENT_CONCLUSION}" != "success" ]]; then
                 send_alert "$(printf '⚠️ هشدار Forexin\n\nWorkflow «%s» با وضعیت «%s» پایان یافت؛ اجرای دیگری از آن هم‌اکنون فعال یا در صف است.\n\nزمان: %s' "$workflow" "$EVENT_CONCLUSION" "$(date -u '+%Y-%m-%d %H:%M UTC')")"
               fi
             fi

@@ -2,6 +2,8 @@
 
 این معماری سه سرویس جدا دارد: `forexin-signals` برای `bot.py`، `forexin-site` برای `bot2.py` و `forexin-content` برای `content_agent.py`. هر سرویس یک URL عمومی HTTPS و یک `WEBHOOK_SECRET` جدا دارد. Tokenها فقط در Secret Manager یا Environment Variables سرویس قرار می‌گیرند و هرگز در Git ذخیره نمی‌شوند.
 
+> **وضعیت فعلی:** وبهوکِ `content_webhook.py` برای دریافت محتوای تولیدی هنوز آمادهٔ cutover زنده نیست؛ `process_once()` پردازش فایل را در یک thread پس‌زمینهٔ موقت اجرا می‌کند و endpoint می‌تواند پیش از اتمام آن پاسخ موفق بدهد. پیش از ثبت وبهوک محتوایی باید صف پایدار و بازیابی‌پذیر پیاده شود. این هشدار مانعِ بررسی جداگانهٔ وبهوک دو ربات کاربری نیست.
+
 ## Environment variables
 
 ### Signals
@@ -24,9 +26,11 @@
 - `TOKEN_CONTENT_AGENT`
 - `WEBHOOK_SECRET`
 - `GH_PAT`, `GROQ_KEY`, `OPENROUTER_KEY`
+- `GH_STAGING_PAT` — fine-grained token limited to contents read/write on `Mbms-1356/mahdi-`
+- `CONTENT_STAGING_REPO=Mbms-1356/mahdi-`
+- `CONTENT_PUBLISH_CHANNEL=@forexin_turkaslanifree`
 - `CONTENT_ADMIN_CHAT_ID`
 - `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY`
-- `GOOGLE_DRIVE_ROOT_FOLDER_ID`, `GOOGLE_DRIVE_CREDENTIALS_JSON`
 
 ## Deployment outline
 

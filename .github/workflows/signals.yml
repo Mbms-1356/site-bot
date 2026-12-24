@@ -2,14 +2,14 @@ name: signals
 on:
   workflow_dispatch:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '17 */6 * * *'
 concurrency:
   group: signals-single
   cancel-in-progress: false
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 7
+    timeout-minutes: 350
     permissions:
       contents: read
     env:
@@ -30,7 +30,7 @@ jobs:
       - name: run bot
         run: |
           set +e
-          timeout 390 python3 bot.py
+          timeout 20400 python3 bot.py
           code=$?
           if [ "$code" -ne 0 ] && [ "$code" -ne 124 ]; then
             exit "$code"

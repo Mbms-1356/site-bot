@@ -1,8 +1,11 @@
 """Deterministic safety and quality checks for educational finance content."""
 import hashlib
+import io
 import re
 import subprocess
+import tempfile
 from pathlib import Path
+from urllib.parse import urlparse
 
 GUARANTEE_PATTERNS = [
     r'سود\s+(?:قطعی|تضمینی|حتمی)', r'درآمد\s+(?:قطعی|تضمینی)', r'بدون\s+ریسک',
@@ -25,6 +28,40 @@ def _caption(item):
     if not isinstance(item, dict):
         return ''
     return _text(item.get('caption') or item.get('text') or item.get('description'))
+
+
+def _is_http_url(value):
+    try:
+        parsed = urlparse(str(value or '').strip())
+        return parsed.scheme in ('http', 'https') and bool(parsed.netloc)
+    except Exception:
+        return False
+
+
+def verify_image_bytes(data):
+    """Verify that staged cover bytes decode as an actual image."""
+    if not data:
+        return False
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(data)) as image:
+            image.verify()
+        return True
+    except Exception:
+        return False
+
+
+def verify_video_bytes(data):
+    """Run ffprobe on staged video bytes without assuming a local source path."""
+    if not data:
+        return {'checked': False, 'valid': False, 'reason': 'ویدیوی خالی است.'}
+    try:
+        with tempfile.TemporaryDirectory(prefix='forexin-video-check-') as directory:
+            path = Path(directory) / 'staged-video.mp4'
+            path.write_bytes(data)
+            return _technical_video(path)
+    except OSError as exc:
+        return {'checked': False, 'valid': False, 'reason': f'video staging: {type(exc).__name__}'}
 
 
 def _technical_video(path):
@@ -52,9 +89,14 @@ def audit_package(package):
     short = package.get('short_video', {}) or {}
     visuals = package.get('visuals', {}) or {}
     platforms = package.get('platforms', {}) or {}
+    podcast = package.get('podcast', {}) or {}
+    source = package.get('source', {}) or {}
     texts = [article.get('title', ''), article.get('description', ''), article.get('excerpt', '')]
     texts.extend(_text(x) for x in article.get('body', []))
     texts.extend(_text(value) for value in platforms.values())
+    texts.extend((podcast.get('script', ''), short.get('script', ''),
+                  short.get('caption_overlay', ''), short.get('subtitle', ''),
+                  short.get('captions', ''), _text(short.get('hooks', []))))
     combined = '\n'.join(texts)
     violations = [pattern for pattern in GUARANTEE_PATTERNS
                   if re.search(pattern, combined, flags=re.IGNORECASE)]
@@ -88,23 +130,41 @@ def audit_package(package):
         warnings.append('حداقل یکی از کپشن‌ها برای انتشار کوتاه است.')
 
     cover_text = _text(visuals.get('thumbnail_text'))
-    has_cover = bool(cover_text and (visuals.get('cover_prompt') or visuals.get('cover_url') or visuals.get('assets')))
+    source_type = source.get('media_type') or source.get('type')
+    image_source = str(source_type or '').lower() in (
+        'image', 'photo', 'image-ocr', 'channel-image-ocr')
+    declared_cover = bool(visuals.get('cover_path') or visuals.get('cover_url'))
+    if image_source:
+        actual_cover = source.get('review_asset_verified') is True
+    elif declared_cover:
+        actual_cover = visuals.get('cover_verified') is True and _is_http_url(visuals.get('cover_url'))
+    else:
+        # A text/audio/document package does not require a cover that it will not publish.
+        actual_cover = True
+    has_cover = bool(cover_text and actual_cover)
     if not has_cover:
-        warnings.append('کاور و متن کاور کامل نشده است.')
+        warnings.append('تصویر واقعی کاور برای بازبینی انسانی آماده نشده است.')
 
     subtitle = short.get('subtitle') or short.get('captions') or short.get('srt_path')
     safe_frame = short.get('safe_frame') or short.get('subtitle_safe_area')
     if subtitle and not safe_frame:
         warnings.append('برای زیرنویس، قاب امن پلتفرمی ثبت نشده است.')
 
-    source = package.get('source', {}) or {}
     fingerprint = hashlib.sha256((_text(source.get('url')) + '\n' + _text(article.get('title')) + '\n' + _text(article.get('excerpt'))).encode()).hexdigest()[:20]
     previous = package.get('duplicate_fingerprint') or package.get('source_fingerprint')
     duplicate = bool(previous and previous == fingerprint)
     if duplicate:
         warnings.append('اثر انگشت منبع با بسته قبلی یکسان است؛ از انتشار تکراری جلوگیری شود.')
 
-    video = _technical_video(short.get('path') or short.get('video_path') or short.get('preview_path'))
+    video_path = short.get('path') or short.get('video_path') or short.get('preview_path')
+    video = _technical_video(video_path)
+    if video_path and not Path(str(video_path)).exists():
+        verified = short.get('technical_check') or {}
+        if verified.get('checked') is True and verified.get('valid') is True:
+            video = {'checked': True, 'valid': True, 'reason': 'staged video validated before approval'}
+        elif str(video_path).startswith('content-control/previews/'):
+            video = {'checked': False, 'valid': False,
+                     'reason': 'private staged video has not passed ffprobe validation'}
     if video['valid'] is False:
         warnings.append(video.get('reason', 'کنترل فنی ویدئو ناموفق بود.'))
 
