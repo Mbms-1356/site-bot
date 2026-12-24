@@ -9,15 +9,17 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 359
     permissions:
       contents: read
     env:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TOKEN_SIGNALS }}
       GH_TOKEN: ${{ secrets.GH_PAT }}
+      GH_PAT: ${{ secrets.GH_PAT }}
       GH_REPO: Mbms-1356/site-bot
       CHALLENGE_NAMESPACE: signals
       CHALLENGE_STATE_FILE: challenge_state_signals.json
+      SESSION_GRACE_MINUTES: '5'
     steps:
       - uses: actions/checkout@v4
       - name: Cache Python packages
@@ -26,11 +28,11 @@ jobs:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-bots-v1-${{ hashFiles('requirements.txt') }}
       - name: deps
-        run: python3 -m pip install --cache-dir ~/.cache/pip pyTelegramBotAPI yt-dlp requests edge-tts
+        run: python3 -m pip install --cache-dir ~/.cache/pip pyTelegramBotAPI yt-dlp requests edge-tts exchange_calendars==4.13.4
       - name: run bot
         run: |
           set +e
-          timeout 20400 python3 bot.py
+          timeout 21420 python3 bot.py
           code=$?
           if [ "$code" -ne 0 ] && [ "$code" -ne 124 ]; then
             exit "$code"

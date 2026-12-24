@@ -655,11 +655,18 @@ def txt(m):
         return
 
 def notifier():
-    # Channel-wide sessions and calendar news are published by session_publisher.py.
-    # Keeping this worker free of exact-minute broadcasts prevents duplicates and
-    # avoids missed sends when a short GitHub Actions worker starts late.
+    import session_publisher
+
+    log.info('session/calendar poller started; interval=15s')
     while True:
-        _t.sleep(300)
+        try:
+            published = session_publisher.run_once()
+            if published:
+                log.info('published market notices: %s', ', '.join(published))
+        except Exception as exc:
+            # Never log exception text from Telegram API URLs; those contain the bot token.
+            log.error('session/calendar publisher failed (%s)', type(exc).__name__)
+        _t.sleep(15)
 
 threading.Thread(target=notifier, daemon=True).start()
 

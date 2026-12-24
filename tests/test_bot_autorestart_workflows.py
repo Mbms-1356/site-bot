@@ -70,17 +70,22 @@ if '-r' in args:
             return result, log.read_text(encoding='utf-8') if log.exists() else ''
 
     def test_workers_run_nearly_six_hours_and_are_scheduled_every_six_hours(self):
-        for name, command in (
-            ('signals.yml', 'timeout 20400 python3 bot.py'),
-            ('run2.yml', 'timeout 20400 python3 bot2.py'),
-            ('content-agent.yml', 'timeout 20400 python3 content_agent.py'),
+        for name, command, job_timeout in (
+            ('signals.yml', 'timeout 21420 python3 bot.py', 359),
+            ('run2.yml', 'timeout 21420 python3 bot2.py', 359),
+            ('content-agent.yml', 'timeout 20400 python3 content_agent.py', 350),
         ):
             with self.subTest(workflow=name):
                 source = self.read(name)
                 self.assertIn("cron: '17 */6 * * *'", source)
-                self.assertIn('timeout-minutes: 350', source)
+                self.assertIn(f'timeout-minutes: {job_timeout}', source)
                 self.assertIn(command, source)
                 self.assertIn('cancel-in-progress: false', source)
+
+    def test_sessions_workflow_is_manual_only(self):
+        source = self.read('sessions.yml')
+        self.assertIn('workflow_dispatch:', source)
+        self.assertNotIn('schedule:', source)
 
     def test_content_loop_receives_a_graceful_exit_deadline(self):
         source = self.read('content-agent.yml')

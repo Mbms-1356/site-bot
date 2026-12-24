@@ -11,6 +11,7 @@ import content_agent
 import private_intake
 import quality_gate
 import session_publisher
+import invite_policy
 
 
 def passing_quality():
@@ -708,49 +709,40 @@ class PrivateReviewTests(unittest.TestCase):
 
 
 class SessionCatchupTests(unittest.TestCase):
-    def test_delayed_session_within_window_is_published_and_labeled(self):
+    def test_session_within_five_minute_window_is_published_once(self):
         now = datetime(2026, 12, 7, 13, 0, tzinfo=session_publisher.TEHRAN)
-        event_time = now - timedelta(minutes=240)
+        event_time = now - timedelta(minutes=2)
         sent = []
         saved = []
-
-        class FixedClock:
-            @staticmethod
-            def now(tz=None):
-                return now
 
         def fake_load(path, default):
             return {'london_open': {'body': 'متن اعلان لندن', 'title': 'لندن'}} if path == session_publisher.CONTENT_PATH else {}
 
-        with patch.object(session_publisher, 'datetime', FixedClock), \
-             patch.object(session_publisher, 'TOKEN', 'test-token'), \
+        with patch.object(session_publisher, 'TOKEN', 'test-token'), \
              patch.object(session_publisher, 'load_json', side_effect=fake_load), \
              patch.object(session_publisher, 'publish_daily_message', return_value=False), \
-             patch.object(session_publisher, 'publish_high_impact_news', return_value=False), \
+             patch.object(session_publisher, 'publish_economic_calendar', return_value=False), \
+             patch.object(session_publisher, 'any_market_open', return_value=True), \
+             patch.object(session_publisher, 'event_market_open', return_value=True), \
              patch.object(session_publisher, 'event_instances', return_value=[('london_open', 'لندن', event_time)]), \
              patch.object(session_publisher, 'send_event_card', side_effect=lambda key, text: sent.append((key, text))), \
-             patch.object(session_publisher, 'save_state', side_effect=lambda state: saved.append(
-                 json.loads(json.dumps(state)))):
-            session_publisher.main()
+             patch.object(session_publisher, 'save_state', side_effect=lambda state: saved.append(json.loads(json.dumps(state)))):
+            published = session_publisher.run_once(now)
 
+        self.assertEqual(published, ['london_open:' + event_time.date().isoformat()])
         self.assertEqual(len(sent), 1)
-        self.assertIn('با حدود 240 دقیقه تأخیر', sent[0][1])
+        self.assertNotIn('تأخیر', sent[0][1])
+        event_id = 'london_open:' + event_time.date().isoformat()
         self.assertEqual(len(saved), 2)
-        self.assertIn('london_open:' + event_time.date().isoformat(), saved[0])
-        self.assertEqual(saved[0]['london_open:' + event_time.date().isoformat()]['status'], 'intent')
-        self.assertEqual(saved[1]['london_open:' + event_time.date().isoformat()]['status'], 'sent')
+        self.assertEqual(saved[0][event_id]['status'], 'intent')
+        self.assertEqual(saved[1][event_id]['status'], 'sent')
 
     def test_successful_session_state_is_saved_before_a_later_send_fails(self):
         now = datetime(2026, 12, 7, 13, 0, tzinfo=session_publisher.TEHRAN)
-        first_time = now - timedelta(minutes=240)
-        second_time = now - timedelta(minutes=200)
+        first_time = now - timedelta(minutes=1)
+        second_time = now - timedelta(minutes=2)
         sent = []
         saved = []
-
-        class FixedClock:
-            @staticmethod
-            def now(tz=None):
-                return now
 
         def fake_load(path, default):
             if path == session_publisher.CONTENT_PATH:
@@ -765,20 +757,20 @@ class SessionCatchupTests(unittest.TestCase):
             if key == 'frankfurt_open':
                 raise RuntimeError('simulated Telegram failure')
 
-        with patch.object(session_publisher, 'datetime', FixedClock), \
-             patch.object(session_publisher, 'TOKEN', 'test-token'), \
+        with patch.object(session_publisher, 'TOKEN', 'test-token'), \
              patch.object(session_publisher, 'load_json', side_effect=fake_load), \
              patch.object(session_publisher, 'publish_daily_message', return_value=False), \
-             patch.object(session_publisher, 'publish_high_impact_news', return_value=False), \
+             patch.object(session_publisher, 'publish_economic_calendar', return_value=False), \
+             patch.object(session_publisher, 'any_market_open', return_value=True), \
+             patch.object(session_publisher, 'event_market_open', return_value=True), \
              patch.object(session_publisher, 'event_instances', return_value=[
                  ('london_open', 'لندن', first_time),
                  ('frankfurt_open', 'فرانکفورت', second_time),
              ]), \
              patch.object(session_publisher, 'send_event_card', side_effect=send_then_fail), \
-             patch.object(session_publisher, 'save_state', side_effect=lambda state: saved.append(
-                 json.loads(json.dumps(state)))):
+             patch.object(session_publisher, 'save_state', side_effect=lambda state: saved.append(json.loads(json.dumps(state)))):
             with self.assertRaisesRegex(RuntimeError, 'simulated Telegram failure'):
-                session_publisher.main()
+                session_publisher.run_once(now)
 
         self.assertEqual(sent, ['london_open', 'frankfurt_open'])
         first_id = 'london_open:' + first_time.date().isoformat()
@@ -791,14 +783,9 @@ class SessionCatchupTests(unittest.TestCase):
 
     def test_successful_telegram_send_with_failed_sent_checkpoint_is_not_replayed(self):
         now = datetime(2026, 12, 7, 13, 0, tzinfo=session_publisher.TEHRAN)
-        event_time = now - timedelta(minutes=240)
+        event_time = now - timedelta(minutes=1)
         sent = []
         saved_attempts = []
-
-        class FixedClock:
-            @staticmethod
-            def now(tz=None):
-                return now
 
         def fake_load(path, default):
             return {'london_open': {'body': 'متن لندن', 'title': 'لندن'}} if path == session_publisher.CONTENT_PATH else {}
@@ -808,50 +795,127 @@ class SessionCatchupTests(unittest.TestCase):
             if len(saved_attempts) == 2:
                 raise RuntimeError('remote state checkpoint failed')
 
-        with patch.object(session_publisher, 'datetime', FixedClock), \
-             patch.object(session_publisher, 'TOKEN', 'test-token'), \
+        with patch.object(session_publisher, 'TOKEN', 'test-token'), \
              patch.object(session_publisher, 'load_json', side_effect=fake_load), \
              patch.object(session_publisher, 'publish_daily_message', return_value=False), \
-             patch.object(session_publisher, 'publish_high_impact_news', return_value=False), \
+             patch.object(session_publisher, 'publish_economic_calendar', return_value=False), \
+             patch.object(session_publisher, 'any_market_open', return_value=True), \
+             patch.object(session_publisher, 'event_market_open', return_value=True), \
              patch.object(session_publisher, 'event_instances', return_value=[('london_open', 'لندن', event_time)]), \
              patch.object(session_publisher, 'send_event_card', side_effect=lambda key, text: sent.append(key)), \
              patch.object(session_publisher, 'save_state', side_effect=save_then_fail_after_send):
             with self.assertRaisesRegex(RuntimeError, 'remote state checkpoint failed'):
-                session_publisher.main()
+                session_publisher.run_once(now)
 
         event_id = 'london_open:' + event_time.date().isoformat()
         self.assertEqual(sent, ['london_open'])
         self.assertEqual(saved_attempts[0][event_id]['status'], 'intent')
         self.assertEqual(saved_attempts[1][event_id]['status'], 'sent')
         retry_send = Mock()
-        self.assertFalse(session_publisher._publish_once(
-            event_id, 'لندن', saved_attempts[0], now, retry_send))
+        self.assertFalse(session_publisher._publish_once(event_id, 'لندن', saved_attempts[0], now, retry_send))
         retry_send.assert_not_called()
 
-    def test_session_older_than_catchup_window_is_not_published(self):
+    def test_session_older_than_short_grace_window_is_not_published(self):
         now = datetime(2026, 12, 7, 13, 0, tzinfo=session_publisher.TEHRAN)
-        event_time = now - timedelta(minutes=session_publisher.SESSION_CATCHUP_MINUTES + 1)
+        event_time = now - timedelta(minutes=session_publisher.SESSION_GRACE_MINUTES + 1)
         sent = []
-
-        class FixedClock:
-            @staticmethod
-            def now(tz=None):
-                return now
 
         def fake_load(path, default):
             return {'london_open': {'body': 'متن اعلان لندن', 'title': 'لندن'}} if path == session_publisher.CONTENT_PATH else {}
 
-        with patch.object(session_publisher, 'datetime', FixedClock), \
-             patch.object(session_publisher, 'TOKEN', 'test-token'), \
+        with patch.object(session_publisher, 'TOKEN', 'test-token'), \
              patch.object(session_publisher, 'load_json', side_effect=fake_load), \
              patch.object(session_publisher, 'publish_daily_message', return_value=False), \
-             patch.object(session_publisher, 'publish_high_impact_news', return_value=False), \
+             patch.object(session_publisher, 'publish_economic_calendar', return_value=False), \
+             patch.object(session_publisher, 'any_market_open', return_value=True), \
              patch.object(session_publisher, 'event_instances', return_value=[('london_open', 'لندن', event_time)]), \
              patch.object(session_publisher, 'send_event_card', side_effect=lambda key, text: sent.append((key, text))), \
              patch.object(session_publisher, 'save_state'):
-            session_publisher.main()
+            session_publisher.run_once(now)
 
         self.assertEqual(sent, [])
+
+    def test_market_holiday_suppresses_daily_news_and_session_notices(self):
+        now = datetime(2026, 12, 25, 9, 0, tzinfo=session_publisher.TEHRAN)
+        with patch.object(session_publisher, 'TOKEN', 'test-token'), \
+             patch.object(session_publisher, 'any_market_open', return_value=False), \
+             patch.object(session_publisher, 'publish_daily_message') as daily, \
+             patch.object(session_publisher, 'publish_economic_calendar') as calendar:
+            self.assertEqual(session_publisher.run_once(now), [])
+
+        daily.assert_not_called()
+        calendar.assert_not_called()
+
+    def test_session_checks_its_own_exchange_calendar(self):
+        event_time = datetime(2026, 12, 24, 11, 30, tzinfo=session_publisher.TEHRAN)
+        with patch.object(session_publisher, 'is_market_session',
+                          side_effect=lambda market, day: market == 'XLON') as check:
+            self.assertFalse(session_publisher.event_market_open('frankfurt_open', event_time))
+            self.assertTrue(session_publisher.event_market_open('london_open', event_time))
+
+        self.assertEqual([call.args[0] for call in check.call_args_list], ['XETR', 'XLON'])
+
+    def test_exchange_calendars_apply_market_specific_holidays(self):
+        christmas_eve = datetime(2026, 12, 24).date()
+        christmas_day = datetime(2026, 12, 25).date()
+        self.assertFalse(session_publisher.is_market_session('XETR', christmas_eve))
+        self.assertTrue(session_publisher.is_market_session('XLON', christmas_eve))
+        self.assertTrue(session_publisher.is_market_session('XNYS', christmas_eve))
+        for market in ('XETR', 'XLON', 'XNYS'):
+            self.assertFalse(session_publisher.is_market_session(market, christmas_day))
+        self.assertFalse(session_publisher.is_market_session('XNYS', datetime(2030, 12, 25).date()))
+
+    def test_economic_calendar_includes_high_and_medium_offset_events_once(self):
+        now = datetime(2026, 12, 7, 8, 1, tzinfo=session_publisher.TEHRAN)
+        response = Mock()
+        response.raise_for_status.return_value = None
+        response.json.return_value = [
+            {'country': 'USD', 'title': 'CPI & PCE', 'impact': 'High',
+             'date': '2026-12-07T09:30:00-05:00'},
+            {'country': 'EUR', 'title': 'Survey', 'impact': 'Medium',
+             'date': '2026-12-07T11:00:00Z'},
+            {'country': 'USD', 'title': 'Low event', 'impact': 'Low',
+             'date': '2026-12-07T12:00:00Z'},
+        ]
+        sent = []
+        state = {}
+
+        with patch.object(session_publisher, '_NEWS_CACHE',
+                          {'date': None, 'fetched_at': 0.0, 'rows': None}), \
+             patch.object(session_publisher.requests, 'get', return_value=response) as fetch, \
+             patch.object(session_publisher, 'send_message', side_effect=sent.append), \
+             patch.object(session_publisher, 'save_state'):
+            self.assertTrue(session_publisher.publish_economic_calendar(now, state))
+            self.assertFalse(session_publisher.publish_economic_calendar(now, state))
+
+        self.assertEqual(len(sent), 1)
+        self.assertIn('تقویم اقتصادی امروز', sent[0])
+        self.assertIn('CPI &amp; PCE', sent[0])
+        self.assertIn('18:00', sent[0])
+        self.assertIn('Survey', sent[0])
+        self.assertNotIn('Low event', sent[0])
+        fetch.assert_called_once()
+
+
+class InvitePolicyTests(unittest.TestCase):
+    def test_admin_authorization_fails_closed_without_explicit_configuration(self):
+        self.assertFalse(invite_policy.is_admin_user(12345, None))
+        self.assertFalse(invite_policy.is_admin_user(12345, 'not-a-number'))
+        self.assertTrue(invite_policy.is_admin_user(12345, '12345'))
+        self.assertFalse(invite_policy.is_admin_user(54321, 12345))
+
+    def test_referrals_count_unique_members_without_persisting_raw_ids(self):
+        record = {'count': 0, 'ok': False}
+        secret = 'unit-test-secret'
+        self.assertTrue(invite_policy.record_unique_invitee(record, 100, 200, secret))
+        self.assertFalse(invite_policy.record_unique_invitee(record, 100, 200, secret))
+        self.assertTrue(invite_policy.record_unique_invitee(record, 100, 201, secret))
+        self.assertFalse(invite_policy.record_unique_invitee(record, 100, 202, secret))
+        self.assertFalse(invite_policy.record_unique_invitee(record, 100, 100, secret))
+        self.assertEqual(record['count'], 2)
+        self.assertEqual(len(record['member_hashes']), 2)
+        self.assertTrue(all(len(value) == 64 for value in record['member_hashes']))
+        self.assertNotIn('200', record['member_hashes'])
 
 
 if __name__ == '__main__':

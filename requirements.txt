@@ -10,3 +10,4 @@ PyJWT
 cryptography
 google-api-python-client
 google-auth
+exchange_calendars==4.13.4

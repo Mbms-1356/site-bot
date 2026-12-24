@@ -23,8 +23,10 @@ jobs:
           path: site
           ref: main
           fetch-depth: 1
+      - name: Install test dependencies
+        run: python3 -m pip install requests exchange_calendars==4.13.4
       - name: Compile Python modules
-        run: python3 -m py_compile content_control.py health_check.py content_agent.py quality_gate.py reel_renderer.py session_publisher.py
+        run: python3 -m py_compile bot.py bot2.py invite_policy.py content_control.py health_check.py content_agent.py quality_gate.py reel_renderer.py session_publisher.py
       - name: Run bot and site contract tests
         env:
           FOREXIN_SITE_PATH: site

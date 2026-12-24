@@ -8,6 +8,7 @@ import requests
 from challenge_engine import get_daily, answer as answer_challenge, profile as challenge_profile, report as challenge_report
 from assistant_engine import answer_question, record_unanswered
 from assistant_tts import synthesize_fa
+from invite_policy import is_admin_user, record_unique_invitee
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
 log = logging.getLogger('forexin-site')
@@ -206,15 +207,25 @@ def save_trades():
     except Exception: pass
 
 def ensure_admin(uid):
-    global ADMIN
-    if ADMIN is None:
-        ADMIN = uid
-        mark_dirty()
-        try:
-            with open(ADMIN_FILE, 'w') as f: json.dump({'id': uid}, f)
-        except Exception: pass
-        return True
-    return uid == ADMIN
+    return is_admin_user(uid, ADMIN)
+
+def create_base_invite_link(uid, rec):
+    if rec.get('base_link'):
+        if not rec.get('ok'):
+            rec['ok'] = True
+            save_invites()
+        return rec['base_link']
+    try:
+        link = bot.create_chat_invite_link(
+            BASE_CHANNEL, member_limit=1, name=f'fx-base-{uid}'
+        ).invite_link
+    except Exception as exc:
+        log.warning('Base invite link creation failed; check can_invite_users (%s)', type(exc).__name__)
+        return None
+    rec['base_link'] = link
+    rec['ok'] = True
+    save_invites()
+    return link
 
 QUOTES = [
     "بازار هرگز اشتباه نمی‌کند؛ فقط دیدگاه ما اشتباه است.",
@@ -860,15 +871,20 @@ def _handle_callback(c):
             bot.send_message(chat, BASE_GUIDE)
         elif d == 'invite':
             rec = INVITES.setdefault(str(uid), {'count': 0, 'ok': False})
-            if rec.get('ok'):
-                bot.send_message(chat, '✅ دسترسی فعال!\n🎓 @Forexin_Turkaslani_Base')
+            if rec.get('ok') or int(rec.get('count', 0)) >= 2:
+                base_link = create_base_invite_link(uid, rec)
+                if base_link:
+                    bot.send_message(chat, f'✅ دو دعوت شما ثبت شد. لینک اختصاصی ورود به کانال Base:\n<code>{base_link}</code>')
+                else:
+                    bot.send_message(chat, '✅ شرط دو دعوت ثبت شده است؛ اما ساخت لینک محدود موقتاً ممکن نیست. مدیر باید مجوز ساخت لینک دعوت را برای ربات در کانال Base فعال کند.')
             else:
                 if not rec.get('link'):
                     try:
                         rec['link'] = bot.create_chat_invite_link(FREE_CHANNEL, name=str(uid)).invite_link
                         save_invites()
-                    except Exception as e:
-                        bot.send_message(chat, f"❌ خطا: <code>{html.escape(str(e)[:80])}</code>")
+                    except Exception as exc:
+                        log.warning('Free-channel invite link creation failed (%s)', type(exc).__name__)
+                        bot.send_message(chat, '❌ ساخت لینک دعوت موقتاً ممکن نیست؛ لطفاً کمی بعد دوباره تلاش کنید.')
                         return
                 bot.send_message(chat, f"🎁 <b>لینک دعوت شما:</b>\n<code>{rec['link']}</code>\n📊 {rec.get('count', 0)} از ۲")
         elif d == 'tr':
@@ -894,29 +910,34 @@ def _handle_callback(c):
 @bot.chat_member_handler(func=lambda cm: True)
 def on_member(cm):
     try:
-        if is_blocked(cm.new_chat_member.user.id):
+        member_id = cm.new_chat_member.user.id
+        if is_blocked(member_id):
             try:
-                bot.ban_chat_member(cm.chat.id, cm.new_chat_member.user.id)
+                bot.ban_chat_member(cm.chat.id, member_id)
             except Exception: pass
+            return
+        channel_name = str(getattr(cm.chat, 'username', '') or '').casefold()
+        if channel_name != FREE_CHANNEL.lstrip('@').casefold():
             return
         if cm.invite_link is None or cm.new_chat_member.status != 'member':
             return
+        old_status = getattr(cm.old_chat_member, 'status', None)
+        if old_status in ('member', 'administrator', 'creator'):
+            return
         link = cm.invite_link.invite_link
         for uid, rec in list(INVITES.items()):
-            if rec.get('link') == link and int(uid) != cm.new_chat_member.user.id:
-                rec['count'] = rec.get('count', 0) + 1
+            if rec.get('link') == link and record_unique_invitee(rec, uid, member_id, TOKEN):
                 save_invites()
                 if rec['count'] >= 2 and not rec.get('ok'):
-                    rec['ok'] = True
-                    save_invites()
-                    try:
-                        bl = bot.create_chat_invite_link(BASE_CHANNEL, member_limit=1).invite_link
-                    except Exception:
-                        bl = 'https://t.me/Forexin_Turkaslani_Base'
-                    bot.send_message(int(uid), f"🎉 دسترسی باز شد!\n🎓 {bl}")
+                    base_link = create_base_invite_link(int(uid), rec)
+                    if base_link:
+                        bot.send_message(int(uid), f'🎉 دو دعوت یکتای شما ثبت شد!\n🎓 لینک اختصاصی کانال Base:\n{base_link}')
+                    else:
+                        bot.send_message(int(uid), '✅ دو دعوت یکتای شما ثبت شد؛ اما لینک محدود کانال Base ساخته نشد. لطفاً پس از فعال‌شدن مجوز دعوت ربات، دکمه «لینک دعوت» را دوباره بزنید.')
                 else:
                     bot.send_message(int(uid), f"✅ یک دعوت! ({rec['count']} از ۲)")
-    except Exception: pass
+    except Exception as exc:
+        log.warning('invite membership update failed (%s)', type(exc).__name__)
 
 @bot.message_handler(func=lambda m: True)
 def txt(m):
@@ -1048,6 +1069,26 @@ def txt(m):
                 bot.reply_to(m, '/trade ورود استاپ تارگت')
         return
 
+def log_channel_invite_permissions():
+    try:
+        bot_id = bot.get_me().id
+    except Exception as exc:
+        log.warning('Telegram bot identity check unavailable (%s)', type(exc).__name__)
+        return
+    for channel in (FREE_CHANNEL, BASE_CHANNEL):
+        try:
+            member = bot.get_chat_member(channel, bot_id)
+            is_admin = member.status in ('administrator', 'creator')
+            can_invite = bool(getattr(member, 'can_invite_users', False))
+            if is_admin and can_invite:
+                log.info('Invite permissions verified for %s', channel)
+            else:
+                log.warning('Invite permissions missing for %s (admin=%s, can_invite_users=%s)',
+                            channel, is_admin, can_invite)
+        except Exception as exc:
+            log.warning('Invite permissions could not be checked for %s (%s)',
+                        channel, type(exc).__name__)
+
 def notifier():
     # Channel-wide sessions and calendar news are published by session_publisher.py.
     # This worker remains focused on interactive replies and downloads.
@@ -1058,6 +1099,7 @@ threading.Thread(target=notifier, daemon=True).start()
 
 if __name__ == '__main__':
     print('🚀 Bot started')
+    log_channel_invite_permissions()
     while True:
         try:
             bot.infinity_polling(allowed_updates=['message', 'callback_query', 'chat_member'])
