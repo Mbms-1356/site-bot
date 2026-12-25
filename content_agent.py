@@ -14,6 +14,9 @@ from github_app_auth import readiness as github_app_readiness, github_token
 from reel_renderer import render_image_reel
 from brand_config import brand_links
 from health_check import run_checks, format_report
+from content_panel import (MAIN_MENU, INTAKE_MENU, QUALITY_MENU, OPERATIONS_MENU,
+                          CONTROL_MENU, COMMANDS_MENU, dashboard_text)
+from platform_adapters import platform_status_text
 
 TOKEN = os.environ.get('TOKEN_CONTENT_AGENT', '').strip()
 PAT = github_token()
@@ -614,49 +617,8 @@ def publish_channel_package(package, save_private_package, assets=None):
     return package
 
 
-MAIN_MENU = {'inline_keyboard': [
-    [{'text': '🧭 مرکز عملیات', 'callback_data': 'hub'}],
-    [{'text': '📋 دستورات سریع', 'callback_data': 'commands'}],
-    [{'text': '📊 وضعیت کارخانه', 'callback_data': 'control'}, {'text': '📝 پیش‌نویس‌ها', 'callback_data': 'drafts'}],
-    [{'text': '📚 راهنمای کار', 'callback_data': 'help'}, {'text': '🔄 بررسی کانال Base', 'callback_data': 'status'}],
-    [{'text': '📝 ارسال متن', 'callback_data': 'intake-text'}, {'text': '🖼 ارسال عکس', 'callback_data': 'intake-image'}],
-    [{'text': '🎬 ارسال فیلم', 'callback_data': 'intake-video'}, {'text': '🎙 ارسال صوت', 'callback_data': 'intake-audio'}],
-    [{'text': '📄 ارسال PDF / Word', 'callback_data': 'intake-document'}],
-]}
-
-QUALITY_MENU = {'inline_keyboard': [
-    [{'text': '🧪 گزارش کیفیت', 'callback_data': 'quality-panel'}, {'text': '📝 پیش‌نویس‌ها', 'callback_data': 'drafts'}],
-    [{'text': '🚫 موارد مسدودشده', 'callback_data': 'quality-blocked'}, {'text': '🩺 سلامت سیستم', 'callback_data': 'health'}],
-    [{'text': '🔁 خطاهای اخیر', 'callback_data': 'errors'}, {'text': '🔙 پنل عملیات', 'callback_data': 'ops-panel'}],
-]}
-
-OPERATIONS_MENU = {'inline_keyboard': [
-    [{'text': '🔎 تحقیق و ایده', 'callback_data': 'research'}, {'text': '👥 تحلیل رقبا', 'callback_data': 'competitors'}],
-    [{'text': '📅 تقویم محتوا', 'callback_data': 'calendar'}, {'text': '📣 رشد قانونی', 'callback_data': 'growth'}],
-    [{'text': '🚀 صف انتشار', 'callback_data': 'publishing'}, {'text': '📊 تحلیل عملکرد', 'callback_data': 'analytics'}],
-    [{'text': '🗂 آرشیو تأییدشده', 'callback_data': 'archive'}, {'text': '🧠 دانش چت‌بات', 'callback_data': 'knowledge'}],
-    [{'text': '🧪 کنترل کیفیت', 'callback_data': 'quality-panel'}, {'text': '🔐 فضای خصوصی', 'callback_data': 'storage-status'}],
-    [{'text': '🔙 منوی اصلی', 'callback_data': 'main'}],
-]}
-
-CONTROL_MENU = {'inline_keyboard': [
-    [{'text': '🧪 پنل کنترل کیفیت', 'callback_data': 'quality-panel'}, {'text': '🧭 پنل عملیاتی', 'callback_data': 'ops-panel'}],
-    [{'text': '📋 دستورات سریع', 'callback_data': 'commands'}],
-    [{'text': '📥 دریافت محتوا', 'callback_data': 'intake'}, {'text': '📝 پیش‌نویس‌ها', 'callback_data': 'drafts'}],
-    [{'text': '📈 تحلیل سؤال‌ها', 'callback_data': 'question-insights'}, {'text': '🎨 دارایی بصری', 'callback_data': 'visual-assets'}],
-    [{'text': '🔐 آمادگی GitHub App', 'callback_data': 'github-app'}, {'text': '🔐 فضای خصوصی', 'callback_data': 'storage-status'}],
-    [{'text': '🚀 شروع /start', 'callback_data': 'main'}, {'text': '🔄 وضعیت /status', 'callback_data': 'status'}],
-    [{'text': 'ℹ️ راهنمای کامل', 'callback_data': 'help'}, {'text': '🔙 منوی اصلی', 'callback_data': 'main'}],
-]}
-
-COMMANDS_MENU = {'inline_keyboard': [
-    [{'text': '🚀 شروع', 'callback_data': 'main'}, {'text': '🔄 وضعیت', 'callback_data': 'status'}],
-    [{'text': '📊 کنترل', 'callback_data': 'control'}, {'text': '📝 پیش‌نویس‌ها', 'callback_data': 'drafts'}],
-    [{'text': '📝 ارسال متن', 'callback_data': 'intake-text'}, {'text': '🖼 ارسال عکس', 'callback_data': 'intake-image'}],
-    [{'text': '🎬 ارسال فیلم', 'callback_data': 'intake-video'}, {'text': '🎙 ارسال صوت', 'callback_data': 'intake-audio'}],
-    [{'text': '📄 ارسال PDF / Word', 'callback_data': 'intake-document'}],
-    [{'text': '🧭 مرکز عملیات', 'callback_data': 'hub'}, {'text': 'ℹ️ راهنما', 'callback_data': 'help'}],
-]}
+# Panel keyboards live in content_panel.py (operations dashboard).
+# Names are re-exported above for backward compatibility with old messages.
 
 
 def gh_json(path, repo=SITE_REPO, token=None):
@@ -1428,7 +1390,7 @@ def process_once(updates_override=None):
         if msg and msg.get('chat', {}).get('type') == 'private':
             text = (msg.get('text') or '').strip().lower()
             if text in ('/start', '/help'):
-                tg_send(msg['chat']['id'], '🦁 کارخانه محتوای Forexin فعال است.\n\n✅ پست‌های جدید کانال Base را دریافت می‌کنم.\n🎬 ویدئو و صوت را به متن تبدیل می‌کنم.\n📰 مقاله آموزشی و سئوشده می‌سازم.\n🔊 نسخه صوتی پادکست را آماده می‌کنم.\n\n⚠️ این ربات برای پردازش خودکار محتوای کانال Base است؛ محتوای جدید را در همان کانال منتشر کنید.')
+                tg_send(msg['chat']['id'], '🦁 پنل عملیاتی Forexin فعال است.\n\n📥 متن، عکس، فیلم، صوت یا PDF را همین‌جا بفرستید یا از کانال Base دریافت می‌شود.\n📝 پیش‌نمایش کامل (متن، کپشن پلتفرم‌ها، صوت و ریلز) همین‌جا برای بررسی شما ارسال می‌شود.\n✅ بدون تأیید شما هیچ‌چیز در سایت یا کانال منتشر نمی‌شود.')
                 tg_send(msg['chat']['id'], 'یکی از گزینه‌های زیر را انتخاب کنید:', MAIN_MENU)
                 results.append('private-start')
                 continue
@@ -1488,7 +1450,14 @@ def process_once(updates_override=None):
             # may still need GitHub/RSS work below.
             if data not in ('main', 'help', 'commands', 'intake-text', 'intake-image', 'intake-video', 'intake-audio', 'intake-document'):
                 tg_send(chat_id, '⏳ درخواست دریافت شد؛ پاسخ در حال آماده‌سازی است...')
-            if data == 'quality-panel':
+            if data in ('dashboard', 'hub'):
+                _idx = load_index(lambda path: gh_text(path, SITE_REPO))
+                tg_send(chat_id, dashboard_text(_idx, len(st.get('failures', []))), MAIN_MENU)
+            elif data == 'intake':
+                tg_send(chat_id, '📥 دریافت محتوا\n\nیکی از نوع‌های زیر را انتخاب کنید و فایل/متن را همین‌جا ارسال کنید. پردازش در صف خصوصی انجام می‌شود و پیش‌نمایش برای تأیید شما می‌آید.', INTAKE_MENU)
+            elif data == 'platforms':
+                tg_send(chat_id, platform_status_text(), MAIN_MENU)
+            elif data == 'quality-panel':
                 tg_send(chat_id, quality_report(load_index(lambda path: gh_text(path, SITE_REPO))), QUALITY_MENU)
             elif data == 'quality-blocked':
                 rows = load_index(lambda path: gh_text(path, SITE_REPO))
@@ -1503,8 +1472,6 @@ def process_once(updates_override=None):
                 tg_send(chat_id, '🧭 پنل عملیاتی\n\nتحقیق عمومی، تحلیل رقبا، تقویم محتوا، رشد قانونی، صف انتشار، آرشیو و تحلیل عملکرد از این بخش مدیریت می‌شوند.\n\n⚠️ مشتری‌یابی با پیام خصوصی یا استخراج اعضای رقبا فعال نیست؛ فقط جذب اختیاری و مبتنی بر محتوای عمومی مجاز است.', OPERATIONS_MENU)
             elif data == 'control':
                 tg_send(chat_id, summary(load_index(lambda path: gh_text(path, SITE_REPO))), MAIN_MENU)
-            elif data == 'hub':
-                tg_send(chat_id, '🧭 مرکز عملیات Forexin\n\nهمه فرمان‌های تولید، دریافت، کنترل و برنامه‌ریزی محتوا از این بخش قابل دسترسی است.', CONTROL_MENU)
             elif data == 'commands':
                 tg_send(chat_id, '📋 دستورات سریع کارخانه محتوا\n\nاز این بخش می‌توانید نوع ورودی و گزارش موردنظر را سریع انتخاب کنید.\n\nفرمان‌های متنی: /start  /status  /control  /drafts', COMMANDS_MENU)
             elif data == 'main':

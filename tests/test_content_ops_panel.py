@@ -1,0 +1,112 @@
+"""Tests for the operations panel keyboards and platform adapters.
+
+These cover presentation/adapter logic only: no Telegram or GitHub calls.
+The invariants that matter:
+- every callback_data fits Telegram's 1-64 byte limit;
+- no URL buttons (drafts must never leak a public link);
+- dashboard/platform texts state that nothing publishes without approval;
+- platform adapters stay dry-run and never report external posting on.
+"""
+import unittest
+from unittest.mock import patch
+
+import content_agent
+import content_panel
+import platform_adapters
+
+
+class OpsPanelKeyboardTests(unittest.TestCase):
+    def test_all_callback_data_within_telegram_limit(self):
+        for menu in content_panel.ALL_MENUS:
+            for row in menu['inline_keyboard']:
+                for button in row:
+                    data = button.get('callback_data', '')
+                    self.assertTrue(data, 'button without callback_data')
+                    self.assertLessEqual(len(data.encode('utf-8')), 64, data)
+                    self.assertNotIn('url', button)
+
+    def test_main_menu_is_operations_dashboard(self):
+        callbacks = {b['callback_data'] for row in content_panel.MAIN_MENU['inline_keyboard'] for b in row}
+        self.assertIn('dashboard', callbacks)
+        self.assertIn('drafts', callbacks)
+        self.assertIn('platforms', callbacks)
+        self.assertIn('intake', callbacks)
+
+    def test_dashboard_text_counts_and_human_gate(self):
+        index = [
+            {'status': 'waiting_for_approval', 'score': 95},
+            {'status': 'draft', 'score': 40},
+            {'status': 'approved', 'score': 100},
+            {'status': 'published', 'score': 100},
+            {'status': 'failed', 'score': 0},
+        ]
+        text = content_panel.dashboard_text(index, failures=2)
+        self.assertIn('داشبورد عملیات', text)
+        self.assertIn('منتشرشده: 1', text)
+        self.assertIn('تأییدشده و آماده انتشار: 1', text)
+        self.assertIn('بدون تأیید شما', text)
+
+    def test_agent_reexports_panel_menus(self):
+        self.assertIs(content_agent.MAIN_MENU, content_panel.MAIN_MENU)
+        self.assertIs(content_agent.CONTROL_MENU, content_panel.CONTROL_MENU)
+
+
+class PlatformAdapterTests(unittest.TestCase):
+    def test_unconfigured_platforms_are_dry_run(self):
+        status = platform_adapters.platform_status(env={})
+        for name in ('instagram', 'linkedin', 'tiktok', 'wordpress', 'youtube'):
+            self.assertFalse(status[name]['configured'], name)
+            self.assertEqual(status[name]['mode'], 'dry-run', name)
+            self.assertTrue(status[name]['missing'], name)
+        self.assertTrue(status['telegram']['configured'])
+        self.assertTrue(status['website']['configured'])
+
+    def test_plan_never_enables_external_posting(self):
+        package = {'platforms': {
+            'instagram': {'caption': 'کپشن اینستاگرام'},
+            'linkedin': {'text': 'متن لینکدین'},
+            'tiktok': {'caption': 'کپشن تیک‌تاک'},
+            'telegram': {'text': 'متن تلگرام'},
+        }}
+        plan = platform_adapters.build_platform_plan(package, env={})
+        self.assertFalse(plan['external_posting_enabled'])
+        by_name = {item['platform']: item for item in plan['items']}
+        self.assertTrue(by_name['instagram']['has_caption'])
+        self.assertTrue(by_name['linkedin']['has_caption'])
+        self.assertTrue(by_name['tiktok']['has_caption'])
+
+    def test_status_text_states_gate(self):
+        text = platform_adapters.platform_status_text(env={})
+        self.assertIn('اینستاگرام', text)
+        self.assertIn('لینکدین', text)
+        self.assertIn('تیک‌تاک', text)
+        self.assertIn('بدون اتصال API و تأیید صریح شما', text)
+
+
+class DashboardCallbackTests(unittest.TestCase):
+    @patch.object(content_agent, 'CONTENT_ADMIN_CHAT_ID', '123')
+    def test_dashboard_and_platforms_callbacks_answer(self):
+        sent = []
+        with patch.object(content_agent, 'state_load', return_value={'offset': 0, 'seen': [], 'failures': []}), \
+             patch.object(content_agent, 'state_save'), \
+             patch.object(content_agent, 'is_content_admin', return_value=True), \
+             patch.object(content_agent, 'tg', return_value={'ok': True}), \
+             patch.object(content_agent, 'tg_send', side_effect=lambda chat, text, kb=None: sent.append(text)), \
+             patch.object(content_agent, 'load_index', return_value=[]):
+            for i, data in enumerate(('dashboard', 'intake', 'platforms')):
+                content_agent.process_once([{
+                    'update_id': 100 + i,
+                    'callback_query': {
+                        'id': f'cb-{i}', 'from': {'id': 123},
+                        'message': {'chat': {'id': 123, 'type': 'private'}},
+                        'data': data,
+                    },
+                }])
+        joined = '\n'.join(sent)
+        self.assertIn('داشبورد عملیات', joined)
+        self.assertIn('دریافت محتوا', joined)
+        self.assertIn('پلتفرم‌ها', joined)
+
+
+if __name__ == '__main__':
+    unittest.main()
