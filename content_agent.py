@@ -34,6 +34,7 @@ EXPECTED_DRAFT_REPO = 'Mbms-1356/mahdi-'
 DRAFT_REPO = os.environ.get('CONTENT_STAGING_REPO', EXPECTED_DRAFT_REPO).strip()
 PUBLISH_CHANNEL_ID = os.environ.get('CONTENT_PUBLISH_CHANNEL', '@forexin_turkaslanifree').strip()
 SELF_REPO = os.environ.get('GITHUB_REPOSITORY', 'Mbms-1356/site-bot')
+MANUAL_DELIVERY_ONLY = os.environ.get('CONTENT_MANUAL_DELIVERY_ONLY', '1').strip() not in ('0', 'false', 'False')
 BASE_NAMES = {'forexin_turkaslani_base', 'forexinturkaslanibase'}
 STATE_PATH = 'content-agent-state.json'
 API = 'https://api.telegram.org/bot' + TOKEN
@@ -161,7 +162,7 @@ def preview_package(chat_id, package, article, audio=None, reel=None, image=None
     title = article.get('title', 'بدون عنوان')
     caption = ('🔍 پیش‌نمایش برای بررسی انسانی\n\n' + title + '\n\n' +
                str(article.get('description', '')) +
-               '\n\n⚠️ هنوز منتشر نشده است. پس از بررسی، دکمه «تأیید» را بزنید.')
+               '\n\n⚠️ ربات چیزی منتشر نمی‌کند؛ همه خروجی‌ها همین‌جا تحویل داده می‌شوند و انتشار دستی با خودتان است.')
     if image and send_assets:
         tg_upload('sendPhoto', 'photo', package.get('slug', 'cover') + '.jpg', image, chat_id, caption, keyboard)
 
@@ -202,15 +203,15 @@ def preview_package(chat_id, package, article, audio=None, reel=None, image=None
         tags = item.get('hashtags') or item.get('tags') or []
         lines.extend(['', '🔹 ' + label + ':', str(text), 'هشتگ‌ها: ' + ' '.join(map(str, tags))])
     lines.extend(['', '🔗 لینک‌های رسمی:', brand_links(),
-                  '', '⚠️ این بسته هنوز منتشر نشده است و پس از تأیید انسانی قابل انتشار است.',
-                  '✅ تأیید | 🚫 رد | ✏️ اصلاح دستی'])
+                  '', '⚠️ ربات چیزی منتشر نمی‌کند؛ انتشار دستی با خودتان است.',
+                  '✅ بررسی شد | 🚫 رد | ✏️ اصلاح دستی'])
     send_long('\n'.join(lines), keyboard)
     if audio and send_assets:
         tg_upload('sendAudio', 'audio', package.get('slug', 'podcast') + '.mp3', audio, chat_id,
-                  '🔊 پیش‌نمایش صوت فارسی — هنوز منتشر نشده است', keyboard)
+                  '🔊 صوت فارسی تحویلی — ربات منتشر نمی‌کند', keyboard)
     if reel and send_assets:
         tg_upload('sendVideo', 'video', package.get('slug', 'reel') + '.mp4', reel, chat_id,
-                  '🎬 پیش‌نمایش ریلز ۹:۱۶ — هنوز منتشر نشده است', keyboard)
+                  '🎬 ریلز ۹:۱۶ تحویلی — ربات منتشر نمی‌کند', keyboard)
     if source_media and send_assets and source_kind in ('audio', 'video', 'document'):
         suffix = Path(str(source_name or '')).suffix.lower()
         safe_name = re.sub(r'[^A-Za-z0-9._-]+', '_',
@@ -224,7 +225,7 @@ def preview_package(chat_id, package, article, audio=None, reel=None, image=None
         else:
             method, field = 'sendDocument', 'document'
         tg_upload(method, field, safe_name or 'source.bin', source_media, chat_id,
-                  '📎 فایل ورودی برای بازبینی انسانی — هنوز منتشر نشده است', keyboard,
+                  '📎 فایل ورودی تحویلی برای بازبینی — ربات منتشر نمی‌کند', keyboard,
                   raise_errors=True)
 
 
@@ -378,7 +379,9 @@ def _verify_private_assets(package):
 
 
 def publish_approved_package(package, assets=None):
-    """Publish the website/audio/reel only after a human approval callback."""
+    """Disabled in manual-delivery mode; kept for explicit internal tests/recovery."""
+    if MANUAL_DELIVERY_ONLY:
+        raise RuntimeError('manual delivery only: automatic website publication is disabled')
     if assets is None:
         assets = _verify_private_assets(package)
         score_package(package)
@@ -505,7 +508,9 @@ def _telegram_deliver(package, key, send, save_private, on_sent=None):
 
 
 def publish_channel_package(package, save_private_package, assets=None):
-    """Publish approved Telegram content with typed media and no blind retries."""
+    """Disabled in manual-delivery mode; kept for explicit internal tests/recovery."""
+    if MANUAL_DELIVERY_ONLY:
+        raise RuntimeError('manual delivery only: automatic channel publication is disabled')
     if assets is None:
         assets = _verify_private_assets(package)
         if assets.get('quality_changed'):
@@ -710,7 +715,7 @@ def draft_keyboard(item, admin=False):
     buttons = [[{'text': '👁 مشاهده', 'callback_data': 'view:' + package_id}]]
     if admin and item.get('status') not in ('approved', 'published', 'rejected'):
         buttons.append([
-            {'text': '✅ تأیید', 'callback_data': 'approve:' + package_id},
+            {'text': '✅ بررسی شد', 'callback_data': 'approve:' + package_id},
             {'text': '🚫 رد', 'callback_data': 'reject:' + package_id},
         ])
     return {'inline_keyboard': buttons}
@@ -783,6 +788,8 @@ def approved_public_copy(package):
 
 
 def save_public_package(package):
+    if MANUAL_DELIVERY_ONLY:
+        raise RuntimeError('manual delivery only: public package save is disabled')
     if package.get('status') not in ('approved', 'published') or not quality_gate_passed(package):
         raise ValueError('public package save requires approval and a fully passing Quality Gate')
     public_package = approved_public_copy(package)
@@ -1544,17 +1551,10 @@ def process_once(updates_override=None):
                                 '🔒 فایل‌ها و متن کامل در مخزن خصوصی هستند؛ هنوز منتشر نشده‌اند.')
                     tg_send(chat_id, text_out[:3900], draft_keyboard({'id': package_id, 'status': package.get('status')}, is_content_admin(chat_id)))
                 elif package.get('status') == 'published':
-                    if action == 'approve':
-                        try:
-                            save_public_package(package)
-                            tg_send(chat_id, '✅ این بسته قبلاً منتشر شده است؛ نسخه تأییدشده در مخزن عمومی همگام شد و ارسال کانال تکرار نمی‌شود.', MAIN_MENU)
-                        except Exception as exc:
-                            tg_send(chat_id, '⚠️ انتشار قبلاً انجام شده، اما همگام‌سازی مخزن کامل نشد. نوع خطا: ' + safe_error(exc), MAIN_MENU)
-                    else:
-                        tg_send(chat_id, 'ℹ️ این بسته قبلاً منتشر شده و دیگر قابل رد نیست.', MAIN_MENU)
+                    tg_send(chat_id, 'ℹ️ این بسته قبلاً به‌عنوان منتشرشده ثبت شده است؛ در حالت تحویل دستی، ربات چیزی را خودکار منتشر نمی‌کند. همه خروجی‌ها در همین گفت‌وگوی خصوصی قابل دریافت‌اند.', MAIN_MENU)
                 elif action == 'reject':
                     if package.get('status') == 'approved':
-                        tg_send(chat_id, '⛔ این بسته تأیید شده؛ برای جلوگیری از وضعیت مبهم، اینجا قابل رد نیست.', MAIN_MENU)
+                        tg_send(chat_id, '⛔ این بسته بررسی‌شده ثبت شده است؛ برای جلوگیری از وضعیت مبهم، اینجا قابل رد نیست.', MAIN_MENU)
                     else:
                         package = set_status(package, 'rejected', str(chat_id))
                         save_private_package(package)
@@ -1570,19 +1570,11 @@ def process_once(updates_override=None):
                             raise ValueError('quality gate incomplete or blocked after private asset verification')
                         if package.get('status') != 'approved':
                             package = set_status(package, 'approved', str(chat_id))
-                            package.setdefault('publishing', {}).setdefault('telegram_text_chunks_sent', [])
-                            package['publishing'].setdefault('telegram', 'pending')
-                            save_private_package(package)
-                        if package.get('publishing', {}).get('website') != 'published':
-                            package = publish_approved_package(package, assets=assets)
-                            save_private_package(package)
-                        package = publish_channel_package(package, save_private_package, assets=assets)
-                        package = set_status(package, 'published', str(chat_id))
-                        package.setdefault('review', {})['state'] = 'published'
+                        package.setdefault('publishing', {})['manual_delivery_only'] = True
+                        package.setdefault('review', {})['state'] = 'reviewed_delivered_in_private_chat'
                         save_private_package(package)
-                        save_public_package(package)
                     except ValueError as exc:
-                        tg_send(chat_id, '⛔ تأیید متوقف شد؛ کنترل کیفیت یا رسانهٔ خصوصی ناموفق بود.\n' +
+                        tg_send(chat_id, '⛔ ثبت بررسی متوقف شد؛ کنترل کیفیت یا رسانهٔ خصوصی ناموفق بود.\n' +
                                 str(package.get('quality', {}).get('audit', {}).get('warnings', [])), MAIN_MENU)
                         continue
                     except Exception as exc:
@@ -1590,10 +1582,10 @@ def process_once(updates_override=None):
                             save_private_package(package)
                         except Exception:
                             pass
-                        tg_send(chat_id, '⚠️ فرایند تأیید/انتشار کامل نشد. نوع خطا: ' + safe_error(exc) +
-                                '\nاگر نتیجهٔ ارسال کانال نامشخص است، ارسال مجدد خودکار مسدود شده؛ ابتدا پیام‌های کانال را بررسی و سپس ledger خصوصی را بازبینی کنید.', MAIN_MENU)
+                        tg_send(chat_id, '⚠️ ثبت بررسی کامل نشد. نوع خطا: ' + safe_error(exc) +
+                                '\nهیچ انتشار خودکاری انجام نشده است؛ خروجی‌ها در همین گفت‌وگو باقی می‌مانند.', MAIN_MENU)
                         continue
-                    tg_send(chat_id, '✅ بسته تأیید و در وب‌سایت، مخزن عمومی و کانال منتشر شد.', MAIN_MENU)
+                    tg_send(chat_id, '✅ بررسی شد و در حالت تحویل دستی ثبت گردید.\nربات هیچ‌چیز را در سایت، کانال یا شبکه‌های اجتماعی منتشر نکرده است. متن، کپشن‌ها، عکس، صوت و فیلم همین‌جا در گفت‌وگوی خصوصی تحویل داده شده‌اند؛ انتشار با خودتان است.', MAIN_MENU)
             elif data == 'status':
                 tg_send(chat_id, '✅ کارخانه محتوا فعال است و کانال Base را در اجرای بعدی بررسی می‌کند.', MAIN_MENU)
             elif data == 'storage-status':
@@ -1618,19 +1610,19 @@ def process_once(updates_override=None):
                 index = load_index(lambda path: gh_text(path, SITE_REPO))
                 if data == 'publishing':
                     report = build_publish_queue(index)
-                    put_json('content-control/publishing-queue.json', report, 'Update safe publishing queue', SITE_REPO)
-                    tg_send(chat_id, f"🚀 صف انتشار امن\n\nموارد آماده بررسی: {len(report['items'])}\nحالت فعلی: پیش‌نمایش امن\nانتشار خودکار شبکه‌های اجتماعی: خاموش\n\nبرای فعال‌سازی باید API پلتفرم و تأیید مدیر اضافه شود.", CONTROL_MENU)
+                    put_json('content-control/publishing-queue.json', report, 'Update safe publishing queue', DRAFT_REPO)
+                    tg_send(chat_id, f"🧾 صف تحویل دستی\n\nموارد آماده بررسی: {len(report['items'])}\nحالت فعلی: تحویل دستی — ربات چیزی را منتشر نمی‌کند\nانتشار خودکار سایت، کانال و شبکه‌های اجتماعی: خاموش\n\nهمه خروجی‌ها در همین گفت‌وگوی خصوصی تحویل داده می‌شوند؛ انتشار نهایی با خودتان است.", CONTROL_MENU)
                 elif data == 'visual-assets':
                     report = build_asset_jobs(index)
-                    put_json('content-control/visual-asset-jobs.json', report, 'Update visual asset jobs', SITE_REPO)
+                    put_json('content-control/visual-asset-jobs.json', report, 'Update visual asset jobs', DRAFT_REPO)
                     tg_send(chat_id, f"🎨 صف دارایی بصری\n\nتعداد بسته‌های آماده: {len(report['jobs'])}\nوضعیت: مانیفست و پرامپت آماده\nتولید واقعی فایل: در انتظار اتصال Canva یا سرویس تصویر\n\nهیچ تصویر بدون تأیید مدیر منتشر نمی‌شود.", CONTROL_MENU)
                 elif data == 'analytics':
                     report = build_analytics_report(index)
-                    put_json('content-control/analytics.json', report, 'Update content analytics report', SITE_REPO)
+                    put_json('content-control/analytics.json', report, 'Update content analytics report', DRAFT_REPO)
                     tg_send(chat_id, f"📊 تحلیل عملکرد محتوا\n\nکل بسته‌ها: {report['total_packages']}\nمیانگین امتیاز کیفیت: {report['average_quality_score']}\nوضعیت‌ها: {report['by_status']}\n\n{report['next_action']}", CONTROL_MENU)
                 else:
                     report = github_app_readiness()
-                    put_json('content-control/github-app-readiness.json', report, 'Update GitHub App readiness', SITE_REPO)
+                    put_json('content-control/github-app-readiness.json', report, 'Update GitHub App readiness', DRAFT_REPO)
                     tg_send(chat_id, f"🔐 آمادگی GitHub App\n\nوضعیت: {'آماده' if report['ready'] else 'نیازمند تنظیم'}\nAPP ID: {'✅' if report['checks']['GITHUB_APP_ID'] else '❌'}\nPrivate Key: {'✅' if report['checks']['GITHUB_APP_PRIVATE_KEY'] else '❌'}\nInstallation ID: {'✅' if report['checks']['GITHUB_APP_INSTALLATION_ID'] else '❌'}\n\n{report['note']}", CONTROL_MENU)
             elif data in ('intake', 'document', 'media', 'image', 'intake-text', 'intake-image', 'intake-video', 'intake-audio', 'intake-document'):
                 prompts = {
@@ -1646,7 +1638,7 @@ def process_once(updates_override=None):
                 index = load_index(lambda path: gh_text(path, SITE_REPO))
                 if data == 'research':
                     report = live_research(index)
-                    put_json('content-control/research.json', report, 'Update live content research', SITE_REPO)
+                    put_json('content-control/research.json', report, 'Update live content research', DRAFT_REPO)
                     lines = ['🔎 تحقیق زنده و ایده‌های تولید محتوا:']
                     lines.extend(f"{i + 1}. {x['title']}\n   منبع: {x['source_url']}" for i, x in enumerate(report['items'][:5]))
                     if not report['items']:
@@ -1655,7 +1647,7 @@ def process_once(updates_override=None):
                     tg_send(chat_id, '\n'.join(lines), CONTROL_MENU)
                 else:
                     calendar = build_calendar(index)
-                    put_json('content-control/calendar.json', calendar, 'Update weekly content calendar', SITE_REPO)
+                    put_json('content-control/calendar.json', calendar, 'Update weekly content calendar', DRAFT_REPO)
                     lines = ['📅 تقویم محتوایی هفتگی:']
                     lines.extend(f"• {x['day']}: {x['format']}\n  {x['title']}" for x in calendar['entries'])
                     tg_send(chat_id, '\n'.join(lines), CONTROL_MENU)
@@ -1667,10 +1659,10 @@ def process_once(updates_override=None):
                 except Exception:
                     config = {}
                 report = competitor_report(config)
-                put_json('content-control/competitors-report.json', report, 'Update competitor research report', SITE_REPO)
+                put_json('content-control/competitors-report.json', report, 'Update competitor research report', DRAFT_REPO)
                 if not report['competitors']:
                     discovered = discover_competitors()
-                    put_json('content-control/discovered-competitors.json', discovered, 'Update discovered public competitors', SITE_REPO)
+                    put_json('content-control/discovered-competitors.json', discovered, 'Update discovered public competitors', DRAFT_REPO)
                     if discovered['candidates']:
                         names = '\n'.join('• ' + x['name'] + ' (' + str(len(x['queries'])) + ' موضوع)' for x in discovered['candidates'][:8])
                         tg_send(chat_id, '👥 فهرست اولیه منابع عمومی پیدا شد:\n\n' + names + '\n\nاین‌ها هنوز رقیب تأییدشده نیستند؛ برای جلوگیری از خطا، ابتدا بررسی انسانی لازم است.', CONTROL_MENU)
@@ -1683,7 +1675,7 @@ def process_once(updates_override=None):
                     tg_send(chat_id, '\n'.join(lines), CONTROL_MENU)
             elif data == 'growth':
                 plan = growth_plan()
-                put_json('content-control/audience-growth-plan.json', plan, 'Update compliant audience growth plan', SITE_REPO)
+                put_json('content-control/audience-growth-plan.json', plan, 'Update compliant audience growth plan', DRAFT_REPO)
                 lines = ['📣 برنامه رشد قانونی مخاطب:', '']
                 lines.extend('• ' + x['channel'] + ': ' + x['action'] for x in plan['actions'])
                 lines.append('\n⚠️ ' + plan['disclaimer'])
@@ -1715,7 +1707,7 @@ def process_once(updates_override=None):
                     for candidate in insights[group]:
                         if candidate.get('id') in previous_status:
                             candidate['status'] = previous_status[candidate['id']]
-                put_json('content-control/question-insights.json', insights, 'Update unanswered question insights', SITE_REPO)
+                put_json('content-control/question-insights.json', insights, 'Update unanswered question insights', DRAFT_REPO)
                 top = insights['faq_candidates'][:5]
                 if top:
                     lines = ['📈 تحلیل سؤال‌های کاربران:', f"کل سؤال‌های ثبت‌شده: {insights['total_questions']}", '']

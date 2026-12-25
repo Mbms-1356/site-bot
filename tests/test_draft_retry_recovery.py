@@ -14,6 +14,13 @@ import content_control
 
 
 class DraftRetryRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self._manual_patch = patch.object(content_agent, 'MANUAL_DELIVERY_ONLY', False)
+        self._manual_patch.start()
+
+    def tearDown(self):
+        self._manual_patch.stop()
+
     def approved_package(self, text='متن آموزشی درباره مدیریت ریسک.'):
         checks = {key: True for key in content_control.REQUIRED_APPROVAL_CHECKS}
         return {

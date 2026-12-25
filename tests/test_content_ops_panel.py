@@ -7,6 +7,7 @@ The invariants that matter:
 - dashboard/platform texts state that nothing publishes without approval;
 - platform adapters stay dry-run and never report external posting on.
 """
+import json
 import unittest
 from unittest.mock import patch
 
@@ -42,9 +43,9 @@ class OpsPanelKeyboardTests(unittest.TestCase):
         ]
         text = content_panel.dashboard_text(index, failures=2)
         self.assertIn('داشبورد عملیات', text)
-        self.assertIn('منتشرشده: 1', text)
-        self.assertIn('تأییدشده و آماده انتشار: 1', text)
-        self.assertIn('بدون تأیید شما', text)
+        self.assertIn('منتشرشده قبلی: 1', text)
+        self.assertIn('بررسی‌شده و تحویل‌داده‌شده: 1', text)
+        self.assertIn('ربات هیچ محتوایی را', text)
 
     def test_agent_reexports_panel_menus(self):
         self.assertIs(content_agent.MAIN_MENU, content_panel.MAIN_MENU)
@@ -80,7 +81,7 @@ class PlatformAdapterTests(unittest.TestCase):
         self.assertIn('اینستاگرام', text)
         self.assertIn('لینکدین', text)
         self.assertIn('تیک‌تاک', text)
-        self.assertIn('بدون اتصال API و تأیید صریح شما', text)
+        self.assertIn('ربات چیزی منتشر نمی‌کند', text)
 
 
 class DashboardCallbackTests(unittest.TestCase):
@@ -145,3 +146,47 @@ class StartReplayTests(unittest.TestCase):
         self.assertIn('999', loaded['seen'])
         content_agent._STATE_CACHE = None
 
+
+
+class ManualDeliveryOnlyTests(unittest.TestCase):
+    def test_publish_helpers_disabled_by_default(self):
+        self.assertTrue(content_agent.MANUAL_DELIVERY_ONLY)
+        package = {'status': 'approved', 'quality': {'score': 100, 'blocked': False,
+                     'needs_review': False, 'audit': {'passed': True, 'blocked': False, 'checks': {}}}}
+        with self.assertRaisesRegex(RuntimeError, 'manual delivery only'):
+            content_agent.publish_approved_package(package)
+        with self.assertRaisesRegex(RuntimeError, 'manual delivery only'):
+            content_agent.publish_channel_package(package, lambda v: None)
+        with self.assertRaisesRegex(RuntimeError, 'manual delivery only'):
+            content_agent.save_public_package(package)
+
+    @patch.object(content_agent, 'CONTENT_ADMIN_CHAT_ID', '123')
+    def test_approve_callback_never_publishes(self):
+        package = content_agent.make_package(
+            {'slug': 'manual-check', 'title': 'بررسی دستی', 'description': 'شرح کوتاه آموزشی',
+             'excerpt': 'متن آموزشی', 'keywords': ['ریسک', 'فارکس', 'ژورنال'],
+             'body': ['بخش یک', 'بخش دو', 'بخش سه'],
+             'podcast_script': 'متن صوت آموزشی', 'reel_script': 'متن ریلز آموزشی'},
+            'https://t.me/example/manual', 'متن ورودی')
+        saved = []
+        sent = []
+        assets = {'source_media': None, 'audio': None, 'reel': None, 'cover': None, 'quality_changed': False}
+        with patch.object(content_agent, 'state_load', return_value={'offset': 0, 'seen': [], 'failures': []}), \
+             patch.object(content_agent, 'state_save'), \
+             patch.object(content_agent, 'is_content_admin', return_value=True), \
+             patch.object(content_agent, 'gh_text', return_value=json.dumps(package)), \
+             patch.object(content_agent, 'tg', return_value={'ok': True}), \
+             patch.object(content_agent, 'tg_send', side_effect=lambda c, t, k=None: sent.append(t)), \
+             patch.object(content_agent, 'save_private_package', side_effect=lambda v: saved.append(v.copy())), \
+             patch.object(content_agent, '_verify_private_assets', return_value=assets), \
+             patch.object(content_agent, 'publish_approved_package') as website, \
+             patch.object(content_agent, 'publish_channel_package') as channel, \
+             patch.object(content_agent, 'save_public_package') as public:
+            content_agent.process_once([{'update_id': 42, 'callback_query': {
+                'id': 'cb-manual', 'from': {'id': 123},
+                'message': {'chat': {'id': 123, 'type': 'private'}},
+                'data': 'approve:' + package['id']}}])
+        website.assert_not_called(); channel.assert_not_called(); public.assert_not_called()
+        self.assertTrue(saved)
+        self.assertEqual(saved[-1].get('publishing', {}).get('manual_delivery_only'), True)
+        self.assertTrue(any('هیچ‌چیز را' in t or 'منتشر نکرده' in t for t in sent))

@@ -40,6 +40,13 @@ def valid_article():
 
 
 class PrivateReviewTests(unittest.TestCase):
+    def setUp(self):
+        self._manual_patch = patch.object(content_agent, 'MANUAL_DELIVERY_ONLY', False)
+        self._manual_patch.start()
+
+    def tearDown(self):
+        self._manual_patch.stop()
+
     def test_private_text_intake_stages_draft_and_audio_without_public_link(self):
         json_writes = []
         binary_writes = []
@@ -430,10 +437,10 @@ class PrivateReviewTests(unittest.TestCase):
             }])
         published.assert_not_called()
         public_save.assert_not_called()
-        self.assertTrue(any('تأیید متوقف شد' in str(call.args[1]) for call in send_message.call_args_list))
+        self.assertTrue(any(('تأیید متوقف شد' in str(call.args[1])) or ('ثبت بررسی متوقف شد' in str(call.args[1])) for call in send_message.call_args_list))
 
     @patch.object(content_agent, 'CONTENT_ADMIN_CHAT_ID', '123')
-    def test_approved_callback_publishes_in_safe_order(self):
+    def test_approved_callback_records_review_without_publishing(self):
         package = content_agent.make_package(valid_article(), 'https://t.me/example/approved', 'متن ورودی')
         events = []
         assets = {'source_media': None, 'audio': None, 'reel': None, 'cover': None,
@@ -482,13 +489,17 @@ class PrivateReviewTests(unittest.TestCase):
                 },
             }])
 
-        labels = [label for label, _ in events]
-        self.assertLess(labels.index('private'), labels.index('website'))
-        self.assertLess(labels.index('website'), labels.index('channel'))
-        self.assertLess(labels.index('channel'), labels.index('public'))
-        self.assertEqual(events[-1], ('public', 'published'))
+        # Manual-delivery contract: approval only records the private review.
+        # No website, channel, or public-repo write may happen from the bot.
+        self.assertEqual([label for label, _ in events], ['private'])
+        self.assertEqual(received_assets, [])
+        self.assertEqual(saved_packages[-1].get('status'), 'approved')
+        self.assertTrue(saved_packages[-1].get('publishing', {}).get('manual_delivery_only'))
+        self.assertEqual(
+            saved_packages[-1].get('review', {}).get('state'),
+            'reviewed_delivered_in_private_chat',
+        )
         verify_assets.assert_called_once()
-        self.assertEqual(received_assets, [assets, assets])
         self.assertTrue(content_agent.quality_gate_passed(saved_packages[0]))
 
     @patch.object(content_agent, 'CONTENT_ADMIN_CHAT_ID', '123')

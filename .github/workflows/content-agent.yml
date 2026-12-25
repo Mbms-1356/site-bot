@@ -73,7 +73,10 @@ jobs:
       GH_PAT: ${{ secrets.GH_PAT }}
       GH_STAGING_PAT: ${{ secrets.GH_STAGING_PAT }}
       CONTENT_STAGING_REPO: Mbms-1356/mahdi-
-      CONTENT_PUBLISH_CHANNEL: '@forexin_turkaslanifree'
+      # Manual delivery only: the bot delivers every output in the admin's
+      # private chat and publishes nothing. The owner reviews and posts manually.
+      # CONTENT_PUBLISH_CHANNEL is intentionally unset in manual mode.
+      CONTENT_MANUAL_DELIVERY_ONLY: '1'
       CONTENT_RUN_SECONDS: '19800'
       CONTENT_SHUTDOWN_GRACE_SECONDS: '480'
       GROQ_KEY: ${{ secrets.GROQ_KEY }}

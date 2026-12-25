@@ -13,7 +13,7 @@ MAIN_MENU = {'inline_keyboard': [
     [{'text': '📥 دریافت محتوا', 'callback_data': 'intake'},
      {'text': '📝 پیش‌نویس‌ها', 'callback_data': 'drafts'}],
     [{'text': '🧪 کیفیت و سلامت', 'callback_data': 'quality-panel'},
-     {'text': '🚀 انتشار و پلتفرم‌ها', 'callback_data': 'platforms'}],
+     {'text': '🧾 تحویل و پلتفرم‌ها', 'callback_data': 'platforms'}],
     [{'text': '📅 تحقیق و تقویم', 'callback_data': 'ops-panel'},
      {'text': '📊 وضعیت کارخانه', 'callback_data': 'control'}],
     [{'text': '📚 راهنما', 'callback_data': 'help'},
@@ -43,7 +43,7 @@ OPERATIONS_MENU = {'inline_keyboard': [
      {'text': '👥 تحلیل رقبا', 'callback_data': 'competitors'}],
     [{'text': '📅 تقویم محتوا', 'callback_data': 'calendar'},
      {'text': '📣 رشد قانونی', 'callback_data': 'growth'}],
-    [{'text': '🚀 صف انتشار', 'callback_data': 'publishing'},
+    [{'text': '🧾 صف تحویل دستی', 'callback_data': 'publishing'},
      {'text': '📊 تحلیل عملکرد', 'callback_data': 'analytics'}],
     [{'text': '🗂 آرشیو تأییدشده', 'callback_data': 'archive'},
      {'text': '🧠 دانش چت‌بات', 'callback_data': 'knowledge'}],
@@ -60,7 +60,7 @@ CONTROL_MENU = {'inline_keyboard': [
      {'text': '🔁 خطاهای اخیر', 'callback_data': 'errors'}],
     [{'text': '🔐 فضای خصوصی', 'callback_data': 'storage-status'},
      {'text': '🔐 آمادگی GitHub App', 'callback_data': 'github-app'}],
-    [{'text': '🚀 صف انتشار', 'callback_data': 'publishing'},
+    [{'text': '🧾 صف تحویل دستی', 'callback_data': 'publishing'},
      {'text': '📋 دستورات سریع', 'callback_data': 'commands'}],
     [{'text': '🔙 پنل اصلی', 'callback_data': 'main'}],
 ]}
@@ -72,7 +72,7 @@ COMMANDS_MENU = {'inline_keyboard': [
      {'text': '📝 پیش‌نویس‌ها', 'callback_data': 'drafts'}],
     [{'text': '📥 دریافت محتوا', 'callback_data': 'intake'},
      {'text': '🧪 کیفیت', 'callback_data': 'quality-panel'}],
-    [{'text': '🚀 پلتفرم‌ها', 'callback_data': 'platforms'},
+    [{'text': '🧾 تحویل دستی', 'callback_data': 'platforms'},
      {'text': '📚 راهنما', 'callback_data': 'help'}],
 ]}
 
@@ -97,12 +97,11 @@ def dashboard_text(index, failures=0):
         '🏠 داشبورد عملیات Forexin\n\n'
         f'📥 در صف دریافت/تحلیل: {waiting + analyzing}\n'
         f'⏳ منتظر بررسی و تأیید شما: {waiting}\n'
-        f'✅ تأییدشده و آماده انتشار: {approved}\n'
-        f'🚀 منتشرشده: {published}\n'
+        f'✅ بررسی‌شده و تحویل‌داده‌شده: {approved}\n'
+        f'🚀 ثبت‌شده به‌عنوان منتشرشده قبلی: {published}\n'
         f'🧪 امتیاز زیر ۹۰: {low} | 🚫 ردشده: {rejected}\n'
         f'⚠️ خطا/نیازمند اصلاح: {failed + int(failures or 0)}\n\n'
         '🔒 همه پیش‌نویس‌ها اول به همین گفت‌وگوی خصوصی و مخزن خصوصی می‌آیند.\n'
-        'هیچ محتوایی بدون تأیید شما در سایت یا کانال منتشر نمی‌شود.\n'
-        'انتشار اینستاگرام، لینکدین و تیک‌تاک تا اتصال API خاموش است؛ '
-        'فعلاً فقط پیش‌نمایش و کپشن آماده می‌شود.'
+        'ربات هیچ محتوایی را در سایت، کانال یا شبکه‌های اجتماعی منتشر نمی‌کند.\n'
+        'ربات چیزی را خودش منتشر نمی‌کند؛ متن، کپشن، عکس، صوت و فیلم همین‌جا تحویل داده می‌شوند و انتشار دستی با خودتان است.'
     )

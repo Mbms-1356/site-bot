@@ -49,12 +49,12 @@ def platform_status(env=None):
     """Return configuration status per platform without exposing secrets."""
     env = os.environ if env is None else env
     status = {
-        'telegram': {'configured': True, 'mode': 'live_after_approval',
+        'telegram': {'configured': True, 'mode': 'manual_delivery_only',
                      'missing': [],
-                     'note': 'پس از تأیید مدیر در کانال منتشر می‌شود (مسیر فعلی).'},
-        'website': {'configured': True, 'mode': 'live_after_approval',
+                     'note': 'ربات فقط خروجی را در گفت‌وگوی خصوصی تحویل می‌دهد؛ انتشار دستی با مدیر است.'},
+        'website': {'configured': True, 'mode': 'manual_delivery_only',
                     'missing': [],
-                    'note': 'GitHub Pages پس از تأیید مدیر منتشر می‌شود (مسیر فعلی).'},
+                    'note': 'ربات مقاله را منتشر نمی‌کند؛ متن کامل در گفت‌وگوی خصوصی تحویل داده می‌شود.'},
     }
     for name, (required, note) in _REQUIREMENTS.items():
         missing = [key for key in required if not str(env.get(key, '')).strip()]
@@ -105,16 +105,16 @@ def platform_status_text(env=None):
         'instagram': 'اینستاگرام', 'linkedin': 'لینکدین',
         'tiktok': 'تیک‌تاک', 'wordpress': 'وردپرس', 'youtube': 'یوتیوب',
     }
-    lines = ['🚀 انتشار و پلتفرم‌ها', '']
+    lines = ['🧾 تحویل دستی و پلتفرم‌ها', '']
     for name, label in labels.items():
         info = status[name]
-        if info['mode'] == 'live_after_approval':
-            lines.append(f'✅ {label}: فعال پس از تأیید شما')
+        if info['mode'] == 'manual_delivery_only':
+            lines.append(f'📥 {label}: تحویل در همین ربات — انتشار دستی با شما')
         elif info['configured']:
             lines.append(f'🟡 {label}: آماده اتصال (هنوز انتشار خودکار خاموش)')
         else:
             lines.append(f'⚪ {label}: متصل نیست — پیش‌نمایش و کپشن آماده می‌شود')
             lines.append(f'   نیازمند: {", ".join(info["missing"])}')
     lines.append('')
-    lines.append('هیچ انتشار شبکه اجتماعی بدون اتصال API و تأیید صریح شما انجام نمی‌شود.')
+    lines.append('ربات چیزی منتشر نمی‌کند؛ همه خروجی‌ها همین‌جا تحویل داده می‌شوند و انتشار دستی با خودتان است.')
     return '\n'.join(lines)
