@@ -34,6 +34,78 @@ def _hashtags(title: str, keywords: List[Any]) -> List[str]:
     return result[:10]
 
 
+def _body_text(body) -> str:
+    parts = []
+    for item in body or []:
+        if isinstance(item, dict):
+            parts.append(str(item.get('heading', '')) + ' ' + str(item.get('content', '')))
+        else:
+            parts.append(str(item))
+    return ' '.join(parts).strip()
+
+
+def _first_sentences(text: str, count: int = 1, limit: int = 110) -> str:
+    clean = re.sub(r'\s+', ' ', text or '').strip()
+    sentences = [x.strip() for x in re.split(r'(?<=[.!؟؛])\s+', clean) if x.strip()]
+    return ' '.join(sentences[:count])[:limit].strip()
+
+
+def _clean_heading(heading: str) -> str:
+    h = re.sub(r'^[^\wآ-ی]+', '', str(heading or '')).strip()
+    h = re.sub(r'\s+', ' ', h)
+    return h[:60].strip()
+
+
+def make_hooks(title: str, body, excerpt: str = ''):
+    """Short, cover-safe hooks derived from this article only.
+
+    Each hook stays under ~90 characters so it fits a vertical cover slide
+    without overflow, and never mixes in another topic.
+    """
+    headings = []
+    for item in body or []:
+        if isinstance(item, dict) and item.get('heading'):
+            clean_h = _clean_heading(item['heading'])
+            if clean_h:
+                headings.append(clean_h)
+    text = _body_text(body) or excerpt
+    lead = _first_sentences(text, count=1, limit=90)
+    hooks = []
+    if len(headings) >= 2:
+        hooks.append(f'قبل از ورود فقط دو سؤال: {headings[0]}؟ و بعدش: {headings[1]}؟')
+    if lead:
+        hooks.append(f'بیشتر اشتباه‌ها از کجا شروع می‌شوند؟ {lead}')
+    if len(headings) >= 3:
+        hooks.append(f'قدم اول را اشتباه بروید، بقیه برعکس می‌شود: {headings[0]}')
+    hooks.append('از کجا بفهمید تحلیل‌تان آماده اجراست؟')
+    hooks = [re.sub(r'\s+', ' ', h).strip()[:110] for h in hooks]
+    seen, out = set(), []
+    for h in hooks:
+        h = re.sub(r'\s+', ' ', h).strip()
+        if h and h not in seen:
+            seen.add(h)
+            out.append(h)
+    return out[:5]
+
+
+def build_reel_script(article, title: str = ''):
+    """Complete standalone vertical narration from the article itself."""
+    body = article.get('body') or []
+    body_text = _body_text(body)
+    excerpt = article.get('excerpt') or article.get('description', '')
+    hooks = make_hooks(title, body, excerpt)
+    opening = hooks[0] if hooks else title
+    parts = [opening]
+    if body_text:
+        parts.append(body_text[:1800])
+    elif excerpt:
+        parts.append(excerpt[:1200])
+    parts.append('جمع‌بندی آموزشی: قبل از ورود، سناریوی اصلی و جایگزین، سطح ابطال و اندازه ریسک را مکتوب کنید؛ اگر قیمت سطح ابطال را رد کرد، منتظر ستاپ جدید بمانید.')
+    parts.append('این محتوا آموزشی است، نه سیگنال خرید یا فروش و نه تضمین سود. ادامه مطلب و چک‌لیست کامل در متن کامل آمده است.')
+    script = ' '.join(re.sub(r'\s+', ' ', x).strip() for x in parts if x and str(x).strip())
+    return script[:3200]
+
+
 def make_package(article: Dict[str, Any], source_link: str, source_text: str,
                  transcript: str = '', audio_url: str = '') -> Dict[str, Any]:
     title = article.get('title', 'آموزش جدید Forexin')
@@ -54,11 +126,11 @@ def make_package(article: Dict[str, Any], source_link: str, source_text: str,
                      'رنگ‌های سبز تیره و طلایی، نمودار انتزاعی بدون عدد جعلی، نورپردازی تمیز، '
                      'بدون وعده سود، بدون سیگنال خرید یا فروش، بدون لوگوی ساختگی، فضای خالی امن برای تیتر فارسی؛ '
                      'در صورت وجود لوگوی رسمی، همان لوگو را در گوشه امن کاور استفاده کن.')
-    hooks = [
-        f'چرا در موضوع «{title}» بیشتر اشتباه‌ها قبل از ورود اتفاق می‌افتند؟',
-        f'قبل از تصمیم‌گیری درباره «{title}»، این نکته آموزشی را از دست ندهید.',
-        f'اگر نتیجه تحلیل‌تان با انتظار شما فرق دارد، این بخش را با دقت ببینید.',
-    ]
+    hooks = make_hooks(title, body, excerpt)
+    while len(hooks) < 3:
+        hooks.append('از کجا بفهمید تحلیل‌تان آماده اجراست؟')
+    if not reel_script or len(reel_script) < 220:
+        reel_script = build_reel_script(article, title)
     instagram_caption = (hooks[0] + '\n\n' + excerpt + '\n\n' +
                          'ذخیره کنید و برای مرور دوباره بفرستید.\n\n' + cta + '\n\n' + risk_notice)
     telegram_text = ('📌 ' + title + '\n\n' + excerpt + '\n\n' +
@@ -93,8 +165,10 @@ def make_package(article: Dict[str, Any], source_link: str, source_text: str,
                 'image_alt': 'تصویر آموزشی درباره ' + title,
                 'hashtags': tags},
         'podcast': {'script': script, 'audio_url': audio_url},
-        'short_video': {'hooks': hooks, 'script': reel_script[:2400], 'duration_seconds': None,
-                        'caption_overlay': title, 'cta': cta},
+        'short_video': {'hooks': hooks, 'script': reel_script[:3200], 'duration_seconds': None,
+                        'caption_overlay': title, 'cover_text': title, 'cta': cta,
+                        'safe_frame': '720x1280 subtitle lower-middle 55-70% height, bottom UI zone clear',
+                        'structure': 'hook cover slide first, body tip slides, CTA last slide'},
         'visuals': {
             'status': 'draft_only',
             'cover_prompt': visual_prompt,

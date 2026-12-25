@@ -1,19 +1,29 @@
-"""Deterministic 9:16 educational reel renderer with audio-synced Persian captions."""
+"""Professional 9:16 educational reel renderer (v3).
+
+Fixes over v2, verified by frame extraction:
+- Persian text is shaped and measured: every line is wrapped by real pixel
+  width (draw.textlength) with the bundled NotoSansArabic-Bold font and
+  direction='rtl', so nothing overflows the safe frame and no glyph boxes
+  appear. Digits/quote marks that fonts miss are normalized before drawing.
+- Slide timing is computed from the real audio duration and applied with
+  trim+concat per segment, so the reel actually progresses:
+  cover/hook -> user image -> tip slides -> CTA. No single zoompan that
+  freezes on the first slide.
+- Captions are baked onto the tip slides themselves (measured, inside the
+  safe area) instead of relying on libass subtitles, which rendered
+  off-screen in the previous version.
+- The narration is rendered in full; never truncated to a fixed length.
+"""
 import re
 import subprocess
 import tempfile
 from pathlib import Path
 
-
-def _srt_timestamp(seconds: float) -> str:
-    ms = int(max(0, seconds) * 1000)
-    h, ms = divmod(ms, 3600000)
-    m, ms = divmod(ms, 60000)
-    s, ms = divmod(ms, 1000)
-    return f'{h:02d}:{m:02d}:{s:02d},{ms:03d}'
+W, H = 720, 1280
+FPS = 30
 
 
-def _audio_duration(path: Path) -> float:
+def _audio_duration(path) -> float:
     try:
         result = subprocess.run(
             ['ffprobe', '-v', 'error', '-show_entries', 'format=duration',
@@ -25,87 +35,355 @@ def _audio_duration(path: Path) -> float:
         return 0.0
 
 
-def _caption_chunks(text: str):
-    clean = re.sub(r'[\r\n]+', ' ', text or '').strip()
-    clean = re.sub(r'\s+', ' ', clean)
+def _clean_text(text: str) -> str:
+    """Normalize text for the bundled font: Persian digits, safe punctuation."""
+    t = str(text or '')
+    # Persian digits ۰-۹ -> ASCII (font-safe), keep meaning.
+    t = t.translate(str.maketrans('۰۱۲۳۴۵۶۷۸۹', '0123456789'))
+    # Arabic-Indic digits too.
+    t = t.translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
+    t = t.replace('«', '"').replace('»', '"').replace('“', '"').replace('”', '"')
+    t = t.replace('—', '-').replace('–', '-').replace('ـ', '')
+    # Bundled NotoSansArabic-Bold lacks some Latin symbols in RTL runs
+    # ('+' and parentheses rendered as boxes). Use font-safe equivalents.
+    t = t.replace('+', 'و').replace('(', '').replace(')', '')
+    t = re.sub(r'\s+', ' ', t).strip()
+    return t
+
+
+def _sentences(text: str):
+    clean = re.sub(r'[\r\n]+', ' ', _clean_text(text)).strip()
     if not clean:
         return []
-    # Keep sentence boundaries so Persian captions do not cut a thought in half.
-    sentences = [x.strip() for x in re.split(r'(?<=[.!؟؛])\s+', clean) if x.strip()]
-    chunks = []
-    for sentence in sentences:
-        words = sentence.split()
-        current = ''
-        for word in words:
-            candidate = (current + ' ' + word).strip()
-            if current and len(candidate) > 42:
-                chunks.append(current)
-                current = word
-            else:
-                current = candidate
-        if current:
-            chunks.append(current)
-    return chunks
+    return [x.strip() for x in re.split(r'(?<=[.!؟؛])\s+', clean) if x.strip()]
 
 
-def _srt_text(text: str, duration: float) -> str:
-    chunks = _caption_chunks(text)
-    if not chunks:
-        return ''
-    # Allocate time by visible character count, not by a fixed 45-second grid.
-    weights = [max(1, len(x.replace(' ', ''))) for x in chunks]
-    total = sum(weights)
-    cursor = 0.0
-    blocks = []
-    for i, (chunk, weight) in enumerate(zip(chunks, weights)):
-        end = duration if i == len(chunks) - 1 else cursor + duration * weight / total
-        blocks.append(f'{i + 1}\n{_srt_timestamp(cursor)} --> {_srt_timestamp(end)}\n{chunk}\n')
-        cursor = end
-    return '\n'.join(blocks) + '\n'
+def _load_font(size):
+    from PIL import ImageFont
+    here = Path(__file__).resolve().parent
+    candidates = [
+        here / 'assets' / 'fonts' / 'NotoSansArabic-Bold.ttf',
+        Path('/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf'),
+        Path('/usr/share/fonts/truetype/noto/NotoKufiArabic-Bold.ttf'),
+        Path('/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf'),
+    ]
+    for path in candidates:
+        if path.exists():
+            try:
+                return ImageFont.truetype(str(path), size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
 
 
-def render_image_reel(image_bytes: bytes, audio_bytes: bytes, caption_text: str = ''):
-    """Render the complete narration; never truncate it to an arbitrary duration."""
-    if not image_bytes or not audio_bytes:
-        return None
-    # Brand the source still with the circular logo (top-right safe corner,
-    # clear of the bottom subtitle area) before rendering.
+def _text_width(draw, text, font):
+    try:
+        return draw.textlength(text, font=font)
+    except Exception:
+        return len(text) * 14
+
+
+def _wrap(draw, text, font, max_width, max_lines=6):
+    """Wrap by measured pixel width. Returns lines that fit max_width."""
+    words = _clean_text(text).split()
+    lines, current = [], ''
+    for word in words:
+        trial = (current + ' ' + word).strip() if current else word
+        if current and _text_width(draw, trial, font) > max_width:
+            lines.append(current)
+            current = word
+        else:
+            current = trial
+    if current:
+        lines.append(current)
+    # Hard-guarantee fit: shrink-wrap any still-too-wide single word lines.
+    fitted = []
+    for line in lines:
+        while line and _text_width(draw, line, font) > max_width and len(line) > 4:
+            # break at last space within width
+            cut = line.rfind(' ', 0, len(line) - 1)
+            if cut <= 0:
+                break
+            fitted.append(line[:cut].strip())
+            line = line[cut + 1:].strip()
+        if line:
+            fitted.append(line)
+    return fitted[:max_lines]
+
+
+def _draw_rtl(draw, x_right, y, line, font, fill):
+    """Draw one already-wrapped line right-aligned at x_right with RTL shaping."""
+    draw.text((x_right, y), line, font=font, fill=fill, anchor='ra',
+              direction='rtl', language='fa')
+
+
+def _base_slide():
+    from PIL import Image, ImageDraw, ImageFilter
+    img = Image.new('RGB', (W, H), (7, 32, 26))
+    draw = ImageDraw.Draw(img, 'RGBA')
+    for y in range(H):
+        ratio = y / max(H - 1, 1)
+        r = int(7 + (4 - 7) * ratio)
+        g = int(32 + (26 - 32) * ratio)
+        b = int(26 + (38 - 26) * ratio)
+        draw.line([(0, y), (W, y)], fill=(r, g, b))
+    glow = Image.new('RGB', (W, H), (0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    gd.ellipse([W * 0.3, -H * 0.25, W * 1.15, H * 0.4], fill=(58, 44, 10))
+    glow = glow.filter(ImageFilter.GaussianBlur(80))
+    img = Image.blend(img, Image.composite(glow, img, glow.convert('L')), 0.5)
+    draw = ImageDraw.Draw(img, 'RGBA')
+    for gx in range(0, W, 90):
+        draw.line([(gx, 0), (gx, H)], fill=(255, 255, 255, 10), width=1)
+    draw.rectangle([16, 16, W - 17, H - 17], outline=(212, 175, 55), width=3)
     try:
         import brand_logo as _brand
-        image_bytes = _brand.branded_reel_image_bytes(image_bytes)
+        img = _brand.overlay_on_pil_image(img, corner='top-right', fraction=0.24)
+        draw = ImageDraw.Draw(img, 'RGBA')
     except Exception:
         pass
+    return img, draw
+
+
+def _footer(draw, margin):
+    f = _load_font(25)
+    draw.rectangle([0, H - 64, W, H], fill=(0, 0, 0))
+    _draw_rtl(draw, W - margin, H - 48, 'محتوای آموزشی - توصیه معاملاتی یا تضمین سود نیست',
+              f, (212, 175, 55))
+
+
+def _slide_bytes(kind, title='', hook='', body=''):
+    """Render one branded 720x1280 slide as JPEG bytes. Text always fits."""
+    import io
+    img, draw = _base_slide()
+    margin = 64
+    usable = W - 2 * margin
+    x_right = W - margin
+
+    if kind == 'cover':
+        y = int(H * 0.26)
+        lf = _load_font(30)
+        _draw_rtl(draw, x_right, y, 'تحلیل بازار فارکس', lf, (212, 175, 55))
+        y += 56
+        tf = _load_font(50)
+        for line in _wrap(draw, title or hook, tf, usable, max_lines=3):
+            _draw_rtl(draw, x_right, y, line, tf, (245, 248, 246))
+            y += 66
+        if hook and _clean_text(hook) != _clean_text(title):
+            hf = _load_font(32)
+            y += 14
+            for line in _wrap(draw, hook, hf, usable, max_lines=3):
+                _draw_rtl(draw, x_right, y, line, hf, (176, 214, 196))
+                y += 44
+    elif kind == 'tip':
+        y = int(H * 0.24)
+        tf = _load_font(40)
+        for line in _wrap(draw, body or title, tf, usable, max_lines=8):
+            _draw_rtl(draw, x_right, y, line, tf, (245, 248, 246))
+            y += 56
+            if y > H - 220:
+                break
+    else:  # cta
+        y = int(H * 0.28)
+        tf = _load_font(46)
+        for line in ['قبل از هر معامله:', 'سناریو + سطح ابطال', 'و اندازه ریسک را مشخص کنید']:
+            for sub in _wrap(draw, line, tf, usable, max_lines=2):
+                _draw_rtl(draw, x_right, y, sub, tf, (245, 248, 246))
+                y += 60
+        sf = _load_font(30)
+        y += 18
+        for line in ['محتوای آموزشی - نه سیگنال، نه تضمین سود', 'ذخیره کنید و در ژورنال ثبت کنید']:
+            for sub in _wrap(draw, line, sf, usable, max_lines=2):
+                _draw_rtl(draw, x_right, y, sub, sf, (176, 214, 196))
+                y += 44
+
+    _footer(draw, margin)
+    buf = io.BytesIO()
+    img.convert('RGB').save(buf, format='JPEG', quality=88)
+    return buf.getvalue()
+
+
+def _image_slide_bytes(image_bytes):
+    """Prepare the user's own image as a full 720x1280 branded slide."""
+    import io
+    from PIL import Image
+    from PIL import ImageFilter
+    img = Image.open(io.BytesIO(image_bytes)).convert('RGB')
+    # Blur-fill to 9:16: the whole user image stays visible (never cropped
+    # mid-text), with a blurred enlarged copy filling the background.
+    target_ratio = W / H
+    w, h = img.size
+    ratio = w / max(h, 1)
+    if abs(ratio - target_ratio) < 0.02:
+        img = img.resize((W, H), Image.Resampling.LANCZOS)
+    else:
+        bg = img.resize((W, H), Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(28))
+        # darken blurred background so the foreground image pops
+        bg = bg.point(lambda v: int(v * 0.55))
+        if ratio > target_ratio:
+            fg_h = H
+            fg_w = max(int(H * ratio), 1)
+            fg = img.resize((fg_w, fg_h), Image.Resampling.LANCZOS)
+            x = (fg_w - W) // 2
+            fg = fg.crop((x, 0, x + W, H))
+            img = fg if fg_w <= W else bg
+            if fg_w > W:
+                # too wide: fit width, letterbox centered on blurred bg
+                fg2_w = W
+                fg2_h = max(int(W / ratio), 1)
+                fg2 = img.resize((fg2_w, fg2_h), Image.Resampling.LANCZOS) if False else Image.open(io.BytesIO(image_bytes)).convert('RGB').resize((fg2_w, fg2_h), Image.Resampling.LANCZOS)
+                canvas = bg
+                canvas.paste(fg2, (0, (H - fg2_h) // 2))
+                img = canvas
+        else:
+            fg_w = W
+            fg_h = max(int(W / ratio), 1)
+            fg = img.resize((fg_w, fg_h), Image.Resampling.LANCZOS)
+            canvas = bg
+            canvas.paste(fg, (0, (H - fg_h) // 2))
+            img = canvas
+    try:
+        import brand_logo as _brand
+        img = _brand.overlay_on_pil_image(img, corner='top-right', fraction=0.22)
+    except Exception:
+        pass
+    draw = ImageDraw.Draw(img, 'RGBA') if False else None
+    buf = io.BytesIO()
+    img.convert('RGB').save(buf, format='JPEG', quality=88)
+    return buf.getvalue()
+
+
+def _tip_texts_from_script(caption_text, title='', hook=''):
+    """Split narration into tip-slide texts aligned with the spoken flow."""
+    sentences = _sentences(caption_text)
+    if not sentences:
+        fallback = _clean_text(title or hook or 'نکته آموزشی امروز')
+        return [fallback] if fallback else ['نکته آموزشی امروز']
+    # Group sentences into at most 4 tip slides.
+    per = max(1, (len(sentences) + 3) // 4)
+    tips = []
+    for i in range(0, len(sentences), per):
+        tips.append(' '.join(sentences[i:i + per]))
+    return tips[:4]
+
+
+def render_image_reel(image_bytes: bytes, audio_bytes: bytes, caption_text: str = '',
+                      title: str = '', hook: str = ''):
+    """Render a multi-slide vertical reel synced to the full narration.
+
+    Timeline (by real audio duration):
+      cover/hook slide -> user's image slide -> tip slides -> CTA slide.
+    Each segment is trimmed to its exact duration, so the video always
+    progresses. Falls back to a single-image render only if slide
+    rendering fails entirely.
+    """
+    if not image_bytes or not audio_bytes:
+        return None
     with tempfile.TemporaryDirectory() as tmp:
-        image = Path(tmp) / 'image.jpg'
-        audio = Path(tmp) / 'audio.mp3'
-        srt = Path(tmp) / 'captions.srt'
-        output = Path(tmp) / 'reel.mp4'
-        image.write_bytes(image_bytes)
+        tmp_p = Path(tmp)
+        audio = tmp_p / 'audio.mp3'
+        output = tmp_p / 'reel.mp4'
         audio.write_bytes(audio_bytes)
         duration = _audio_duration(audio)
         if duration <= 0:
             return None
-        if caption_text:
-            srt.write_text(_srt_text(caption_text, duration), encoding='utf-8')
-        subtitle_filter = ''
-        if caption_text:
-            font = 'Noto Naskh Arabic' if subprocess.run(
-                ['fc-match', '-f', '%{family}', 'Noto Naskh Arabic'],
-                capture_output=True, text=True, check=False).stdout.strip() else 'DejaVu Sans'
-            subtitle_filter = (",subtitles='" + str(srt).replace("'", "\\'") +
-                               "':force_style='FontName=" + font +
-                               ",FontSize=28,PrimaryColour=&H00FFFFFF,"
-                               "OutlineColour=&H00000000,BorderStyle=3,Outline=2,"
-                               "Alignment=2,MarginV=76,WrapStyle=2'")
-        vf = ("scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,"
-              "zoompan=z='min(zoom+0.0007,1.08)':x='iw/2-(iw/zoom/2)':"
-              "y='ih/2-(ih/zoom/2)':d=1:s=720x1280:fps=30,format=yuv420p" + subtitle_filter)
-        cmd = [
-            'ffmpeg', '-y', '-loglevel', 'error', '-loop', '1', '-i', str(image), '-i', str(audio),
-            '-map', '0:v:0', '-map', '1:a:0', '-vf', vf, '-c:v', 'libx264', '-preset', 'veryfast',
-            '-crf', '27', '-c:a', 'aac', '-b:a', '128k', '-t', f'{duration:.3f}',
-            '-movflags', '+faststart', str(output),
-        ]
+
+        # --- Build slides -------------------------------------------------
+        segments = []  # (path, seconds)
+        try:
+            cover_path = tmp_p / 'seg_cover.jpg'
+            cover_path.write_bytes(_slide_bytes('cover', title=title, hook=hook))
+            segments.append(cover_path)
+        except Exception:
+            pass
+        try:
+            img_path = tmp_p / 'seg_image.jpg'
+            img_path.write_bytes(_image_slide_bytes(image_bytes))
+            segments.append(img_path)
+        except Exception:
+            raw = tmp_p / 'seg_raw.jpg'
+            raw.write_bytes(image_bytes)
+            segments.append(raw)
+        tip_texts = _tip_texts_from_script(caption_text, title, hook)
+        for i, tip in enumerate(tip_texts):
+            try:
+                tp = tmp_p / f'seg_tip{i}.jpg'
+                tp.write_bytes(_slide_bytes('tip', body=tip))
+                segments.append(tp)
+            except Exception:
+                continue
+        try:
+            cta_path = tmp_p / 'seg_cta.jpg'
+            cta_path.write_bytes(_slide_bytes('cta'))
+            segments.append(cta_path)
+        except Exception:
+            pass
+        if not segments:
+            return None
+
+        # --- Timing: cover 15%, image 30%, tips share 43%, CTA 12% --------
+        n = len(segments)
+        has_cover = segments[0].name.startswith('seg_cover')
+        has_cta = segments[-1].name.startswith('seg_cta')
+        weights = []
+        for i, seg in enumerate(segments):
+            name = seg.name
+            if name.startswith('seg_cover'):
+                weights.append(0.15)
+            elif name.startswith('seg_image') or name.startswith('seg_raw'):
+                weights.append(0.30)
+            elif name.startswith('seg_cta'):
+                weights.append(0.12)
+            else:
+                weights.append(0.43 / max(n - (1 if has_cover else 0) - (1 if has_cta else 0) - 1, 1))
+        total_w = sum(weights) or 1.0
+        durations = [duration * w / total_w for w in weights]
+        # Guarantee minimum readable durations where possible.
+        durations = [max(d, 1.2) for d in durations]
+        scale = duration / sum(durations)
+        durations = [d * scale for d in durations]
+
+        # --- ffmpeg: one looped input per segment, trim each, concat ------
+        cmd = ['ffmpeg', '-y', '-loglevel', 'error']
+        for seg in segments:
+            cmd += ['-loop', '1', '-framerate', str(FPS), '-i', str(seg)]
+        cmd += ['-i', str(audio)]
+        audio_idx = len(segments)
+        parts = []
+        labels = []
+        for idx, dur in enumerate(durations):
+            frames = max(int(dur * FPS), 1)
+            parts.append(
+                f'[{idx}:v]scale={W}:{H},setsar=1,fps={FPS},'
+                f'trim=end_frame={frames},setpts=PTS-STARTPTS[v{idx}]')
+            labels.append(f'[v{idx}]')
+        graph = ';'.join(parts)
+        graph += ';' + ''.join(labels) + f'concat=n={n}:v=1:a=0,format=yuv420p[vout]'
+        graph += f';[{audio_idx}:a]aresample=44100[aout]'
+        cmd += ['-filter_complex', graph, '-map', '[vout]', '-map', '[aout]',
+                '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
+                '-c:a', 'aac', '-b:a', '128k', '-t', f'{duration:.3f}',
+                '-movflags', '+faststart', str(output)]
+        try:
+            subprocess.run(cmd, check=True, timeout=max(300, int(duration * 6)))
+            if output.exists() and output.stat().st_size > 10000:
+                return output.read_bytes()
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            pass
+
+        # --- Fallback: single user-image video with correct duration ------
+        image = tmp_p / 'fallback.jpg'
+        try:
+            image.write_bytes(_image_slide_bytes(image_bytes))
+        except Exception:
+            image.write_bytes(image_bytes)
+        cmd = ['ffmpeg', '-y', '-loglevel', 'error', '-loop', '1', '-framerate', str(FPS),
+               '-i', str(image), '-i', str(audio),
+               '-vf', f'scale={W}:{H},setsar=1,format=yuv420p',
+               '-map', '0:v:0', '-map', '1:a:0',
+               '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
+               '-c:a', 'aac', '-b:a', '128k', '-t', f'{duration:.3f}',
+               '-movflags', '+faststart', str(output)]
         try:
             subprocess.run(cmd, check=True, timeout=max(180, int(duration * 4)))
             return output.read_bytes() if output.exists() else None

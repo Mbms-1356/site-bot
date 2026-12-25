@@ -1230,7 +1230,8 @@ def handle_post(post):
     reel_url = ''
     reel = None
     if media and name == 'channel-image.jpg' and reel_audio:
-        reel = render_image_reel(media, reel_audio, article.get('reel_script') or article.get('podcast_script', ''))
+        _hooks = (package.get('short_video') or {}).get('hooks') or []
+        reel = render_image_reel(media, reel_audio, (package.get('short_video') or {}).get('script') or article.get('reel_script') or article.get('podcast_script', ''), title=article.get('title', ''), hook=(_hooks[0] if _hooks else ''))
         if reel:
             reel_path = 'content-control/previews/' + slug + '.mp4'
             gh_put(reel_path, reel, 'Render educational reel: ' + slug, DRAFT_REPO, binary=True, token=STAGING_PAT)
@@ -1238,6 +1239,9 @@ def handle_post(post):
             package['short_video']['preview_path'] = reel_path
             package['short_video']['format'] = 'mp4'
             package['short_video']['aspect_ratio'] = '9:16'
+            package['short_video']['safe_frame'] = '720x1280 subtitle lower-middle 55-70% height, bottom UI zone clear'
+            package['short_video']['structure'] = 'hook cover slide first, user image, tip slides, CTA last slide'
+            package['short_video']['cover_text'] = article.get('title', '')
     if media and name == 'channel-image.jpg':
         media_path = 'content-control/previews/media/' + __import__('hashlib').sha256(media).hexdigest()[:20] + '.jpg'
         compact = compact_image(media)

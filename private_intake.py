@@ -203,7 +203,15 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
             reel_audio = make_audio(reel_script) if make_audio else None
             if reel_audio:
                 try:
-                    reel_preview = render_reel(data, reel_audio, reel_script)
+                    _hooks = (package.get('short_video') or {}).get('hooks') or []
+                    reel_preview = render_reel(data, reel_audio, reel_script,
+                                               title=article.get('title', ''),
+                                               hook=(_hooks[0] if _hooks else ''))
+                except TypeError:
+                    try:
+                        reel_preview = render_reel(data, reel_audio, reel_script)
+                    except Exception:
+                        reel_preview = None
                 except Exception:
                     reel_preview = None
             if reel_preview:
