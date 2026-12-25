@@ -38,6 +38,49 @@ def _load_logo():
     return _cache['logo'].copy()
 
 
+def has_brand_logo(img, threshold=22.0):
+    """True when the official circular logo is already composited on img.
+
+    Compares the opaque logo pixels against both top corners at the sizes
+    used by covers (0.17) and reels (0.22). Pure Pillow, best-effort: any
+    failure returns False so normal overlay behaviour is preserved. This
+    prevents a second logo on images that already carry the brand mark
+    (for example a generated cover reused as reel input).
+    """
+    if img is None or not logo_available():
+        return False
+    try:
+        from PIL import Image
+        base = img.convert('RGB')
+        w, h = base.size
+        margin = max(10, int(w * 0.035))
+        for fraction in (0.14, 0.17, 0.20, 0.22, 0.26):
+            size = max(48, int(w * fraction))
+            if size >= w or size >= h:
+                continue
+            logo = _load_logo().resize((size, size), Image.Resampling.LANCZOS)
+            px_logo = logo.convert('RGB').load()
+            px_alpha = logo.getchannel('A').load()
+            step = 2 if size > 200 else 1
+            for x0 in (margin, w - size - margin):
+                y0 = margin
+                px_r = base.crop((x0, y0, x0 + size, y0 + size)).load()
+                total = 0
+                count = 0
+                for yy in range(0, size, step):
+                    for xx in range(0, size, step):
+                        if px_alpha[xx, yy] > 200:
+                            r1, g1, b1 = px_r[xx, yy][:3]
+                            r2, g2, b2 = px_logo[xx, yy][:3]
+                            total += abs(r1 - r2) + abs(g1 - g2) + abs(b1 - b2)
+                            count += 1
+                if count >= 200 and (total / count) / 3.0 < threshold:
+                    return True
+        return False
+    except Exception:
+        return False
+
+
 def _paste_with_shadow(base, logo_rgba, box):
     """Paste logo_rgba into base at box=(x,y) with a soft drop shadow."""
     from PIL import Image, ImageFilter
@@ -69,6 +112,8 @@ def overlay_on_image(image_bytes, corner='top-left', fraction=0.17, margin_ratio
         from PIL import Image
         base = Image.open(io.BytesIO(image_bytes)).convert('RGBA')
         w, h = base.size
+        if has_brand_logo(base):
+            return image_bytes
         size = max(48, int(w * fraction))
         margin = max(10, int(w * margin_ratio))
         logo = _load_logo().resize((size, size), Image.Resampling.LANCZOS)
@@ -96,6 +141,8 @@ def overlay_on_pil_image(img, corner='top-left', fraction=0.17, margin_ratio=0.0
         from PIL import Image
         base = img.convert('RGBA') if img.mode != 'RGBA' else img
         w, h = base.size
+        if has_brand_logo(base):
+            return img
         size = max(48, int(w * fraction))
         margin = max(10, int(w * margin_ratio))
         logo = _load_logo().resize((size, size), Image.Resampling.LANCZOS)

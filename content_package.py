@@ -51,9 +51,28 @@ def _first_sentences(text: str, count: int = 1, limit: int = 110) -> str:
 
 
 def _clean_heading(heading: str) -> str:
-    h = re.sub(r'^[^\wآ-ی]+', '', str(heading or '')).strip()
+    h = str(heading or '').strip()
+    # Strip leading numbering such as "1)", "۱.", "۳ -" so hooks read naturally.
+    h = re.sub(r'^[0-9۰-۹٠-٩]+[\s.)\]:؛\-]*', '', h)
+    h = re.sub(r'^[^\wآ-ی]+', '', h).strip()
     h = re.sub(r'\s+', ' ', h)
+    h = h.rstrip(' ؟.!؛:')
     return h[:60].strip()
+
+
+def _short_phrase(text: str, limit: int = 45) -> str:
+    """Trim to a word boundary so a hook never ends mid-word or mid-topic."""
+    clean = re.sub(r'\s+', ' ', str(text or '')).strip().rstrip(' .،؛:')
+    if len(clean) <= limit:
+        return clean
+    cut = clean[:limit].rsplit(' ', 1)[0]
+    cut = cut.strip().rstrip(' .،؛:')
+    # Never end on a dangling conjunction/preposition: back off one word.
+    dangling = {'و', 'یا', 'که', 'را', 'در', 'به', 'از', 'با', 'برای', 'تا', 'هم'}
+    words = cut.split()
+    while len(words) > 3 and words[-1] in dangling:
+        words.pop()
+    return ' '.join(words).rstrip(' .،؛:')
 
 
 def make_hooks(title: str, body, excerpt: str = ''):
@@ -66,22 +85,37 @@ def make_hooks(title: str, body, excerpt: str = ''):
     for item in body or []:
         if isinstance(item, dict) and item.get('heading'):
             clean_h = _clean_heading(item['heading'])
-            if clean_h:
+            if clean_h and clean_h not in headings:
                 headings.append(clean_h)
     text = _body_text(body) or excerpt
-    lead = _first_sentences(text, count=1, limit=90)
+    # Lead sentence comes from section contents only, never from numbered
+    # headings, so a hook can never leak "۱)" style numbering.
+    contents = []
+    for item in body or []:
+        if isinstance(item, dict):
+            contents.append(str(item.get('content', '')).strip())
+        else:
+            contents.append(str(item).strip())
+    content_text = ' '.join(x for x in contents if x) or text
+    lead = _short_phrase(_first_sentences(content_text, count=1, limit=200), 72)
     hooks = []
     if len(headings) >= 2:
-        hooks.append(f'قبل از ورود فقط دو سؤال: {headings[0]}؟ و بعدش: {headings[1]}؟')
+        # Cap the whole hook at 78 chars so it fits the cover in 2 lines.
+        first_hook = (
+            f'قبل از ورود فقط دو سؤال: {_short_phrase(headings[0], 28)}؟ '
+            f'بعدش: {_short_phrase(headings[1], 26)}؟')
+        hooks.append(_short_phrase(first_hook, 78))
     if lead:
-        hooks.append(f'بیشتر اشتباه‌ها از کجا شروع می‌شوند؟ {lead}')
+        candidate = f'بیشتر اشتباه‌ها از کجا شروع می‌شوند؟ {lead}'
+        hooks.append(candidate if len(candidate) <= 95 else lead)
     if len(headings) >= 3:
-        hooks.append(f'قدم اول را اشتباه بروید، بقیه برعکس می‌شود: {headings[0]}')
+        hooks.append(f'قدم اول را اشتباه بروید، بقیه برعکس می‌شود: {_short_phrase(headings[0], 42)}')
+    elif headings:
+        hooks.append(f'اول این را مشخص کنید: {_short_phrase(headings[0], 45)}')
     hooks.append('از کجا بفهمید تحلیل‌تان آماده اجراست؟')
-    hooks = [re.sub(r'\s+', ' ', h).strip()[:110] for h in hooks]
     seen, out = set(), []
     for h in hooks:
-        h = re.sub(r'\s+', ' ', h).strip()
+        h = _short_phrase(re.sub(r'\s+', ' ', h).strip(), 95)
         if h and h not in seen:
             seen.add(h)
             out.append(h)
@@ -91,7 +125,15 @@ def make_hooks(title: str, body, excerpt: str = ''):
 def build_reel_script(article, title: str = ''):
     """Complete standalone vertical narration from the article itself."""
     body = article.get('body') or []
-    body_text = _body_text(body)
+    # Narrate section contents only: headings are already carried by the
+    # opening hook, and repeating them makes the reel sound stitched-together.
+    contents = []
+    for item in body:
+        if isinstance(item, dict):
+            contents.append(str(item.get('content', '')).strip())
+        else:
+            contents.append(str(item).strip())
+    body_text = ' '.join(x for x in contents if x) or _body_text(body)
     excerpt = article.get('excerpt') or article.get('description', '')
     hooks = make_hooks(title, body, excerpt)
     opening = hooks[0] if hooks else title
@@ -127,8 +169,13 @@ def make_package(article: Dict[str, Any], source_link: str, source_text: str,
                      'بدون وعده سود، بدون سیگنال خرید یا فروش، بدون لوگوی ساختگی، فضای خالی امن برای تیتر فارسی؛ '
                      'در صورت وجود لوگوی رسمی، همان لوگو را در گوشه امن کاور استفاده کن.')
     hooks = make_hooks(title, body, excerpt)
-    while len(hooks) < 3:
-        hooks.append('از کجا بفهمید تحلیل‌تان آماده اجراست؟')
+    for fallback in ('از کجا بفهمید تحلیل‌تان آماده اجراست؟',
+                     'قبل از ورود، سناریو و ریسک را مکتوب کنید.',
+                     'اول تقویم و سشن‌ها را مشخص کنید.'):
+        if len(hooks) >= 3:
+            break
+        if fallback not in hooks:
+            hooks.append(fallback)
     if not reel_script or len(reel_script) < 220:
         reel_script = build_reel_script(article, title)
     instagram_caption = (hooks[0] + '\n\n' + excerpt + '\n\n' +

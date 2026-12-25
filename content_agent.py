@@ -11,7 +11,7 @@ from publishing_orchestrator import build_publish_queue
 from visual_asset_agent import build_asset_jobs
 from analytics_agent import build_report as build_analytics_report
 from github_app_auth import readiness as github_app_readiness, github_token
-from reel_renderer import render_image_reel
+from reel_renderer import render_cover_image, render_image_reel
 from brand_config import brand_links
 from health_check import run_checks, format_report
 from content_panel import (MAIN_MENU, INTAKE_MENU, QUALITY_MENU, OPERATIONS_MENU,
@@ -1229,6 +1229,7 @@ def handle_post(post):
     package['review']['preview_audio_path'] = preview_audio_path
     reel_url = ''
     reel = None
+    reel_cover = None
     if media and name == 'channel-image.jpg' and reel_audio:
         _hooks = (package.get('short_video') or {}).get('hooks') or []
         reel = render_image_reel(media, reel_audio, (package.get('short_video') or {}).get('script') or article.get('reel_script') or article.get('podcast_script', ''), title=article.get('title', ''), hook=(_hooks[0] if _hooks else ''))
@@ -1242,6 +1243,15 @@ def handle_post(post):
             package['short_video']['safe_frame'] = '720x1280 subtitle lower-middle 55-70% height, bottom UI zone clear'
             package['short_video']['structure'] = 'hook cover slide first, user image, tip slides, CTA last slide'
             package['short_video']['cover_text'] = article.get('title', '')
+        try:
+            reel_cover = render_cover_image(title=article.get('title', ''),
+                                            hook=(_hooks[0] if _hooks else ''))
+        except Exception:
+            reel_cover = None
+        if reel_cover:
+            _cover_path = 'content-control/previews/' + slug + '-reel-cover.jpg'
+            gh_put(_cover_path, reel_cover, 'Store reel cover preview: ' + slug, DRAFT_REPO, binary=True, token=STAGING_PAT)
+            package.setdefault('short_video', {})['cover_preview_path'] = _cover_path
     if media and name == 'channel-image.jpg':
         media_path = 'content-control/previews/media/' + __import__('hashlib').sha256(media).hexdigest()[:20] + '.jpg'
         compact = compact_image(media)
@@ -1268,6 +1278,9 @@ def handle_post(post):
     score_package(package)
     save_package(package, lambda path: gh_text(path, DRAFT_REPO, STAGING_PAT),
                  lambda path, value, message: put_json(path, value, message, DRAFT_REPO, STAGING_PAT))
+    if reel_cover:
+        tg_upload('sendPhoto', 'photo', slug + '-reel-cover.jpg', reel_cover,
+                  CONTENT_ADMIN_CHAT_ID, '🎬 کاور ریلز (عنوان و قلاب) — هنوز منتشر نشده است')
     preview_package(CONTENT_ADMIN_CHAT_ID, package, article, audio, reel, generated_cover or (media if name == 'channel-image.jpg' else None))
     return 'preview-ready:' + slug + (':audio' if audio else ':text-only') + ':awaiting-approval'
 

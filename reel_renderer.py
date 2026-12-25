@@ -45,8 +45,9 @@ def _clean_text(text: str) -> str:
     t = t.replace('«', '"').replace('»', '"').replace('“', '"').replace('”', '"')
     t = t.replace('—', '-').replace('–', '-').replace('ـ', '')
     # Bundled NotoSansArabic-Bold lacks some Latin symbols in RTL runs
-    # ('+' and parentheses rendered as boxes). Use font-safe equivalents.
-    t = t.replace('+', 'و').replace('(', '').replace(')', '')
+    # ('+', parentheses and '؟' rendered as boxes on the cover slide).
+    # Use font-safe equivalents: '+' -> و, brackets dropped, '؟' -> '-'.
+    t = t.replace('+', 'و').replace('(', '').replace(')', '').replace('؟', '-')
     t = re.sub(r'\s+', ' ', t).strip()
     return t
 
@@ -84,7 +85,11 @@ def _text_width(draw, text, font):
 
 
 def _wrap(draw, text, font, max_width, max_lines=6):
-    """Wrap by measured pixel width. Returns lines that fit max_width."""
+    """Wrap by measured pixel width; never silently drop overflow text.
+
+    If the text needs more than max_lines, the final line carries a
+    trailing ellipsis so truncation is visible instead of silent.
+    """
     words = _clean_text(text).split()
     lines, current = [], ''
     for word in words:
@@ -108,7 +113,13 @@ def _wrap(draw, text, font, max_width, max_lines=6):
             line = line[cut + 1:].strip()
         if line:
             fitted.append(line)
-    return fitted[:max_lines]
+    if len(fitted) > max_lines:
+        fitted = fitted[:max_lines]
+        # '...' not '…': the bundled font lacks the single ellipsis glyph.
+        fitted[-1] = fitted[-1].rstrip(' .،؛:؟!') + '...'
+        while fitted[-1] and _text_width(draw, fitted[-1], font) > max_width and ' ' in fitted[-1]:
+            fitted[-1] = fitted[-1].rsplit(' ', 1)[0].rstrip(' .،؛:؟!') + '...'
+    return fitted
 
 
 def _draw_rtl(draw, x_right, y, line, font, fill):
@@ -165,10 +176,10 @@ def _slide_bytes(kind, title='', hook='', body=''):
         lf = _load_font(30)
         _draw_rtl(draw, x_right, y, 'تحلیل بازار فارکس', lf, (212, 175, 55))
         y += 56
-        tf = _load_font(50)
+        tf = _load_font(44)
         for line in _wrap(draw, title or hook, tf, usable, max_lines=3):
             _draw_rtl(draw, x_right, y, line, tf, (245, 248, 246))
-            y += 66
+            y += 58
         if hook and _clean_text(hook) != _clean_text(title):
             hf = _load_font(32)
             y += 14
@@ -177,10 +188,18 @@ def _slide_bytes(kind, title='', hook='', body=''):
                 y += 44
     elif kind == 'tip':
         y = int(H * 0.24)
-        tf = _load_font(40)
-        for line in _wrap(draw, body or title, tf, usable, max_lines=8):
+        # Float the font down (40 -> 32) until the whole tip fits above the
+        # footer band, so nothing is ever cut mid-sentence.
+        text = body or title
+        for size in (40, 36, 33, 30):
+            tf = _load_font(size)
+            lines = _wrap(draw, text, tf, usable, max_lines=10)
+            needed = y + len(lines) * (size + 16)
+            if needed <= H - 220 or size == 30:
+                break
+        for line in lines:
             _draw_rtl(draw, x_right, y, line, tf, (245, 248, 246))
-            y += 56
+            y += size + 16
             if y > H - 220:
                 break
     else:  # cta
@@ -209,8 +228,8 @@ def _image_slide_bytes(image_bytes):
     from PIL import Image
     from PIL import ImageFilter
     img = Image.open(io.BytesIO(image_bytes)).convert('RGB')
-    # Blur-fill to 9:16: the whole user image stays visible (never cropped
-    # mid-text), with a blurred enlarged copy filling the background.
+    # Blur-fill to 9:16: the whole user image always stays visible on a
+    # blurred, darkened enlarged copy. It is never centre-cropped.
     target_ratio = W / H
     w, h = img.size
     ratio = w / max(h, 1)
@@ -221,33 +240,22 @@ def _image_slide_bytes(image_bytes):
         # darken blurred background so the foreground image pops
         bg = bg.point(lambda v: int(v * 0.55))
         if ratio > target_ratio:
-            fg_h = H
-            fg_w = max(int(H * ratio), 1)
-            fg = img.resize((fg_w, fg_h), Image.Resampling.LANCZOS)
-            x = (fg_w - W) // 2
-            fg = fg.crop((x, 0, x + W, H))
-            img = fg if fg_w <= W else bg
-            if fg_w > W:
-                # too wide: fit width, letterbox centered on blurred bg
-                fg2_w = W
-                fg2_h = max(int(W / ratio), 1)
-                fg2 = img.resize((fg2_w, fg2_h), Image.Resampling.LANCZOS) if False else Image.open(io.BytesIO(image_bytes)).convert('RGB').resize((fg2_w, fg2_h), Image.Resampling.LANCZOS)
-                canvas = bg
-                canvas.paste(fg2, (0, (H - fg2_h) // 2))
-                img = canvas
+            fg_w, fg_h = W, max(int(W / ratio), 1)
         else:
-            fg_w = W
-            fg_h = max(int(W / ratio), 1)
-            fg = img.resize((fg_w, fg_h), Image.Resampling.LANCZOS)
-            canvas = bg
-            canvas.paste(fg, (0, (H - fg_h) // 2))
-            img = canvas
+            fg_h, fg_w = H, max(int(H * ratio), 1)
+        fg = img.resize((fg_w, fg_h), Image.Resampling.LANCZOS)
+        # Thin gold frame around the user's image so it reads as a deliberate
+        # picture-in-picture card, not a cropped screenshot.
+        from PIL import ImageDraw as _Draw
+        frame = _Draw.Draw(fg)
+        frame.rectangle([0, 0, fg_w - 1, fg_h - 1], outline=(212, 175, 55), width=max(2, fg_w // 240))
+        bg.paste(fg, ((W - fg_w) // 2, (H - fg_h) // 2))
+        img = bg
     try:
         import brand_logo as _brand
         img = _brand.overlay_on_pil_image(img, corner='top-right', fraction=0.22)
     except Exception:
         pass
-    draw = ImageDraw.Draw(img, 'RGBA') if False else None
     buf = io.BytesIO()
     img.convert('RGB').save(buf, format='JPEG', quality=88)
     return buf.getvalue()
@@ -259,12 +267,36 @@ def _tip_texts_from_script(caption_text, title='', hook=''):
     if not sentences:
         fallback = _clean_text(title or hook or 'نکته آموزشی امروز')
         return [fallback] if fallback else ['نکته آموزشی امروز']
-    # Group sentences into at most 4 tip slides.
-    per = max(1, (len(sentences) + 3) // 4)
-    tips = []
-    for i in range(0, len(sentences), per):
-        tips.append(' '.join(sentences[i:i + per]))
-    return tips[:4]
+    # Group sentences into at most 4 tip slides, but never put more than
+    # ~3 sentences (or ~420 chars) on one slide: long walls of text are
+    # unreadable and get cut. Extra sentences simply continue on the next
+    # slides up to a hard cap of 6 slides.
+    groups, current = [], []
+    for sentence in sentences:
+        trial = ' '.join(current + [sentence])
+        if current and (len(current) >= 3 or len(trial) > 420):
+            groups.append(' '.join(current))
+            current = [sentence]
+        else:
+            current.append(sentence)
+    if current:
+        groups.append(' '.join(current))
+    if len(groups) > 6:
+        tail = ' '.join(groups[5:])
+        groups = groups[:5] + [tail]
+    return groups[:6] if groups else [_clean_text(title or hook or 'نکته آموزشی امروز')]
+
+
+def render_cover_image(title: str = '', hook: str = ''):
+    """Standalone 720x1280 reel cover (title + hook) for Telegram preview.
+
+    This is the exact cover slide the reel opens with, delivered as a photo
+    before the video so the admin reviews hook and cover first.
+    """
+    try:
+        return _slide_bytes('cover', title=title, hook=hook)
+    except Exception:
+        return None
 
 
 def render_image_reel(image_bytes: bytes, audio_bytes: bytes, caption_text: str = '',

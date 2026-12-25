@@ -227,6 +227,18 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
         save_package(package, lambda path: gh_text(path),
                      lambda path, value, message: put_json(path, value, message))
         if tg_upload:
+            # Reel cover first: the admin reviews title + hook before the video.
+            try:
+                import reel_renderer as _reel_renderer
+                _reel_cover = _reel_renderer.render_cover_image(
+                    title=article.get('title', ''),
+                    hook=((package.get('short_video') or {}).get('hooks') or [''])[0])
+            except Exception:
+                _reel_cover = None
+            if _reel_cover:
+                tg_upload('sendPhoto', 'photo', package.get('slug', 'reel-cover') + '.jpg',
+                          _reel_cover, chat_id,
+                          '🎬 کاور ریلز (عنوان و قلاب) — هنوز منتشر نشده است', menu)
             tg_upload('sendPhoto', 'photo', package.get('slug', 'cover') + '.jpg', data, chat_id,
                       '🖼 پیش‌نمایش عکس ورودی — هنوز منتشر نشده است', menu)
             if audio_preview:
