@@ -137,7 +137,10 @@ def audit_package(package):
     if image_source:
         actual_cover = source.get('review_asset_verified') is True
     elif declared_cover:
-        actual_cover = visuals.get('cover_verified') is True and _is_http_url(visuals.get('cover_url'))
+        # Manual delivery: a verified private cover_path is sufficient; a
+        # public cover_url is only required for the legacy publish path.
+        actual_cover = visuals.get('cover_verified') is True and (
+            _is_http_url(visuals.get('cover_url')) or bool(visuals.get('cover_path')))
     else:
         # A text/audio/document package does not require a cover that it will not publish.
         actual_cover = True

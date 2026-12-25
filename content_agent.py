@@ -1245,10 +1245,25 @@ def handle_post(post):
         package['source']['preview_path'] = media_path
         package['source']['ocr_text'] = image_text[:12000]
         package['source']['image_analysis'] = image_analysis[:8000]
+    # Generate a real cover for private review (never published automatically).
+    generated_cover = None
+    try:
+        import cover_generator as _cover_gen
+        generated_cover, _cover_provider = _cover_gen.generate_cover(article.get('title', ''), '')
+        if generated_cover:
+            _cover_path = 'content-control/previews/' + slug + '-cover.jpg'
+            gh_put(_cover_path, generated_cover, 'Generate private cover: ' + slug, DRAFT_REPO, binary=True, token=STAGING_PAT)
+            package.setdefault('visuals', {})['cover_path'] = _cover_path
+            package['visuals']['status'] = 'generated_private_review'
+            package['visuals']['generation'] = {'provider': _cover_provider, 'approved_by': None, 'approved_at': None}
+            package['visuals']['cover_verified'] = True
+    except Exception as _cover_exc:
+        print('cover-generation-failed:', safe_error(_cover_exc))
+        generated_cover = None
     score_package(package)
     save_package(package, lambda path: gh_text(path, DRAFT_REPO, STAGING_PAT),
                  lambda path, value, message: put_json(path, value, message, DRAFT_REPO, STAGING_PAT))
-    preview_package(CONTENT_ADMIN_CHAT_ID, package, article, audio, reel, media if name == 'channel-image.jpg' else None)
+    preview_package(CONTENT_ADMIN_CHAT_ID, package, article, audio, reel, generated_cover or (media if name == 'channel-image.jpg' else None))
     return 'preview-ready:' + slug + (':audio' if audio else ':text-only') + ':awaiting-approval'
 
 

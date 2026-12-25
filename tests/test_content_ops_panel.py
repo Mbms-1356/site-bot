@@ -190,3 +190,34 @@ class ManualDeliveryOnlyTests(unittest.TestCase):
         self.assertTrue(saved)
         self.assertEqual(saved[-1].get('publishing', {}).get('manual_delivery_only'), True)
         self.assertTrue(any('هیچ‌چیز را' in t or 'منتشر نکرده' in t for t in sent))
+
+
+class CoverGenerationTests(unittest.TestCase):
+    def test_local_cover_is_real_jpeg_and_passes_gate(self):
+        import cover_generator
+        from content_package import make_package, score_package
+        data, provider = cover_generator.generate_cover_local(
+            'تحلیل بازار فارکس امروز', 'آموزش مدیریت ریسک'), None
+        # generate_cover_local returns bytes directly
+        self.assertTrue(data[:3] == b'\xff\xd8\xff')
+        self.assertGreater(len(data), 10000)
+        import quality_gate
+        self.assertTrue(quality_gate.verify_image_bytes(data))
+        package = make_package(
+            {'slug': 'cover-test', 'title': 'تحلیل بازار فارکس امروز',
+             'description': 'شرح کوتاه آموزشی برای آزمون کاور',
+             'excerpt': 'متن آموزشی کوتاه', 'keywords': ['ریسک', 'فارکس', 'ژورنال'],
+             'body': ['بخش یک', 'بخش دو', 'بخش سه'],
+             'podcast_script': 'متن صوت آموزشی', 'reel_script': 'متن ریلز آموزشی'},
+            'https://t.me/example/cover', 'متن ورودی آزمون')
+        package.setdefault('visuals', {})['cover_path'] = 'content-control/previews/cover-test-cover.jpg'
+        package['visuals']['cover_verified'] = True
+        package['visuals']['status'] = 'generated_private_review'
+        score_package(package)
+        self.assertTrue(package['quality']['audit']['checks']['cover'])
+
+    def test_cover_status_without_key_uses_local(self):
+        import cover_generator
+        with patch.dict('os.environ', {}, clear=True):
+            status = cover_generator.cover_status()
+        self.assertEqual(status['provider'], 'local-pillow')

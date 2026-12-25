@@ -4,6 +4,10 @@ import io
 from pathlib import Path
 
 from content_package import make_package, score_package
+try:
+    from cover_generator import generate_cover
+except Exception:  # cover generation must never break intake
+    generate_cover = None
 from content_control import save_package
 from file_intake import classify, extract_text, ocr_image
 
@@ -46,6 +50,31 @@ def _store_preview(put_binary, package_id, label, data, suffix):
     return path
 
 
+def _generate_cover_asset(package, put_binary, title=''):
+    """Generate a real cover, store it privately, and mark visuals.
+
+    Returns JPEG bytes (also stored) or None. Failures are non-fatal: the
+    package stays valid without a generated cover.
+    """
+    if generate_cover is None:
+        return None
+    try:
+        data, provider = generate_cover(title or package.get('article', {}).get('title', ''), '')
+    except Exception:
+        return None
+    if not data:
+        return None
+    visuals = package.setdefault('visuals', {})
+    visuals['status'] = 'generated_private_review'
+    visuals['generation'] = {'provider': provider, 'approved_by': None, 'approved_at': None}
+    visuals['cover_verified'] = True
+    if put_binary:
+        path = _store_preview(put_binary, package['id'], 'cover', data, '.jpg')
+        if path:
+            visuals['cover_path'] = path
+    return data
+
+
 def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_text, put_json,
                            tg_send, menu, put_binary=None, analyze_image=None,
                            drive_upload=None, drive_json=None, make_audio=None,
@@ -75,9 +104,13 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
             path = _store_preview(put_binary, package['id'], 'podcast', audio_preview, '.mp3')
             if path:
                 package.setdefault('review', {})['preview_audio_path'] = path
+        cover_preview = _generate_cover_asset(package, put_binary, article.get('title', ''))
         score_package(package)
         save_package(package, lambda path: gh_text(path),
                      lambda path, value, message: put_json(path, value, message))
+        if cover_preview and tg_upload:
+            tg_upload('sendPhoto', 'photo', package.get('slug', 'cover') + '.jpg', cover_preview,
+                      chat_id, '🎨 کاور تولیدشده برای بررسی — هنوز منتشر نشده است', menu)
         if audio_preview and tg_upload:
             tg_upload('sendAudio', 'audio', package.get('slug', 'podcast') + '.mp3', audio_preview,
                       chat_id, '🔊 پیش‌نمایش صوتی متن — هنوز منتشر نشده است', menu)
@@ -181,6 +214,7 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
                     package['short_video']['format'] = 'mp4'
                     package['short_video']['aspect_ratio'] = '9:16'
 
+        cover_preview = _generate_cover_asset(package, put_binary, article.get('title', ''))
         score_package(package)
         save_package(package, lambda path: gh_text(path),
                      lambda path, value, message: put_json(path, value, message))
@@ -217,6 +251,7 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
         audio_path = _store_preview(put_binary, package['id'], 'podcast', audio_preview, '.mp3')
         if audio_path:
             package.setdefault('review', {})['preview_audio_path'] = audio_path
+    cover_preview = _generate_cover_asset(package, put_binary, article.get('title', ''))
     score_package(package)
     save_package(package, lambda path: gh_text(path),
                  lambda path, value, message: put_json(path, value, message))
