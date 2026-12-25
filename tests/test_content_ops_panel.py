@@ -110,3 +110,38 @@ class DashboardCallbackTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class StartReplayTests(unittest.TestCase):
+    """Regression: one /start must be answered exactly once.
+
+    The live bug was offset loss: state was re-read from GitHub every cycle
+    and a failed save rewound the offset, replaying the same update forever.
+    """
+
+    def _start_update(self, uid=555):
+        return {'update_id': uid, 'message': {
+            'chat': {'id': 123, 'type': 'private'}, 'text': '/start'}}
+
+    @patch.object(content_agent, 'CONTENT_ADMIN_CHAT_ID', '123')
+    def test_same_start_update_is_not_answered_twice(self):
+        sent = []
+        state = {'offset': 0, 'seen': [], 'failures': []}
+        with patch.object(content_agent, 'state_load', return_value=state),              patch.object(content_agent, 'state_save'),              patch.object(content_agent, 'is_content_admin', return_value=True),              patch.object(content_agent, 'tg', return_value={'ok': True}),              patch.object(content_agent, 'tg_send',
+                          side_effect=lambda chat, text, kb=None: sent.append(text)):
+            content_agent.process_once([self._start_update()])
+            content_agent.process_once([self._start_update()])  # replay
+        answers = [t for t in sent if 'پنل عملیاتی' in t]
+        self.assertEqual(len(answers), 1, sent)
+
+    def test_failed_state_save_keeps_offset_in_memory(self):
+        content_agent._STATE_CACHE = None
+        st = {'offset': 999, 'seen': ['999'], 'failures': []}
+        with patch.object(content_agent, 'gh_put',
+                          side_effect=RuntimeError('HTTP 503')),              patch.object(content_agent.time, 'sleep', lambda *_: None):
+            self.assertFalse(content_agent.state_save(st))
+        # Next load must NOT rewind to GitHub's stale offset.
+        loaded = content_agent.state_load()
+        self.assertEqual(loaded['offset'], 999)
+        self.assertIn('999', loaded['seen'])
+        content_agent._STATE_CACHE = None
+

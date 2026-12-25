@@ -794,15 +794,48 @@ def save_public_package(package):
 
 
 def state_load():
+    global _STATE_CACHE
+    if _STATE_CACHE is not None:
+        return _STATE_CACHE
     x = gh_json(STATE_PATH, SELF_REPO)
-    if not x: return {'offset': 0, 'seen': []}
-    try: return json.loads(base64.b64decode(x['content']).decode())
-    except Exception: return {'offset': 0, 'seen': []}
+    if not x:
+        _STATE_CACHE = {'offset': 0, 'seen': []}
+        return _STATE_CACHE
+    try:
+        loaded = json.loads(base64.b64decode(x['content']).decode())
+    except Exception:
+        loaded = {'offset': 0, 'seen': []}
+    _STATE_CACHE = {'offset': int(loaded.get('offset', 0)),
+                    'seen': [str(v) for v in loaded.get('seen', [])],
+                    'failures': loaded.get('failures', [])}
+    return _STATE_CACHE
+
+
+_STATE_CACHE = None
 
 
 def state_save(st):
-    st['seen'] = st.get('seen', [])[-300:]
-    gh_put(STATE_PATH, json.dumps(st, ensure_ascii=False, indent=2), 'Update content agent state', SELF_REPO)
+    """Persist offset/seen with a retry; never silently lose the offset.
+
+    The in-memory cache is updated first so a failed GitHub write cannot
+    rewind the Telegram offset and replay the same update forever.
+    """
+    global _STATE_CACHE
+    st['seen'] = [str(x) for x in st.get('seen', [])][-300:]
+    _STATE_CACHE = {'offset': int(st.get('offset', 0)), 'seen': list(st['seen']),
+                    'failures': list(st.get('failures', []))}
+    body = json.dumps(_STATE_CACHE, ensure_ascii=False, indent=2)
+    last = None
+    for attempt in range(3):
+        try:
+            gh_put(STATE_PATH, body, 'Update content agent state', SELF_REPO)
+            return True
+        except Exception as exc:  # keep the cached offset; retry next cycle
+            last = exc
+            print('state-save-failed:', safe_error(exc), 'attempt', attempt + 1)
+            time.sleep(2 ** attempt)
+    print('state-save-giving-up-offset-kept-in-memory:', safe_error(last))
+    return False
 
 
 def update_priority(update):
@@ -1385,7 +1418,12 @@ def process_once(updates_override=None):
     results = []
     queued_intake = False
     for u in sorted(updates, key=update_priority):
-        st['offset'] = max(int(st.get('offset', 0)), int(u.get('update_id', 0)))
+        uid = int(u.get('update_id', 0))
+        if str(uid) in st.get('seen', []):
+            results.append('duplicate-skipped')
+            continue
+        st.setdefault('seen', []).append(str(uid))
+        st['offset'] = max(int(st.get('offset', 0)), uid)
         msg = u.get('message') or {}
         if msg and msg.get('chat', {}).get('type') == 'private':
             text = (msg.get('text') or '').strip().lower()
