@@ -1104,8 +1104,15 @@ def vision_analyze(data, name='image.jpg'):
         return ''
 
 
-def make_article(source, transcript):
-    prompt = '''از محتوای آموزشی زیر فقط JSON معتبر تولید کن. موضوع فارکس و LIT است. ادعای سود قطعی، سیگنال خرید/فروش و وعده درآمد ممنوع است. پاسخ فارسی باشد.
+def make_article(source, transcript, brief=None):
+    evidence_block = ''
+    if brief:
+        try:
+            from source_analysis import render_evidence_prompt
+            evidence_block = render_evidence_prompt(brief) + '\n'
+        except Exception:
+            evidence_block = ''
+    prompt = evidence_block + '''از محتوای آموزشی زیر فقط JSON معتبر تولید کن. موضوع فارکس و LIT است. ادعای سود قطعی، سیگنال خرید/فروش و وعده درآمد ممنوع است. پاسخ فارسی باشد.
 فیلدها: slug انگلیسی کوتاه، title فارسی، seo_title حداکثر 60 کاراکتر، description حداکثر 155 کاراکتر، keywords آرایه 5 تا 8تایی، body آرایه‌ای از 5 تا 8 پاراگراف آموزشی، excerpt یک پاراگراف، podcast_script متن روان 3 تا 5 دقیقه‌ای، reel_script متن مستقل و کامل 160 تا 220 کلمه‌ای برای یک ویدیوی عمودی آموزشی کامل؛ مدت ویدیو باید از طول واقعی صوت به دست بیاید و هرگز به 45 ثانیه بریده نشود، category.
 منبع را تحریف نکن و اگر نکته‌ای نامطمئن است آن را قطعی ننویس. podcast_script باید برای خواندن انسانی باشد: جمله‌های کوتاه، لحن گفتاری محترمانه، مکث طبیعی با ویرگول و نقطه، بدون تیتر، بولت، ایموجی، Markdown یا توضیح داخل پرانتز. متن صوتی نباید چیزی بیشتر از منبع ادعا کند.
 reel_script باید روایتی مستقل و کامل از همان موضوع باشد؛ با شروع قلاب‌دار، توضیح روشن، یک مثال آموزشی، جمع‌بندی و دعوت غیرتحمیلی به مطالعه ادامه مطلب. ادعای سود قطعی یا سیگنال نداشته باشد.
@@ -1208,11 +1215,29 @@ def handle_post(post):
         image_analysis = vision_analyze(media, name)
     transcript = transcribe(media, name) if media else ''
     source_link = 'https://t.me/' + (chat.get('username') or '') + '/' + str(post.get('message_id'))
-    source = caption or image_text or image_analysis or 'آموزش منتشرشده در کانال Base Forexin'
+    # Evidence first for channel posts too: frames + transcript + OCR.
+    from file_intake import video_frames as _video_frames
+    from source_analysis import attach_evidence, build_evidence
+    _frames = _video_frames(media, name) if media and name == 'video.mp4' else []
+    _frame_analyses = []
+    for _frame in _frames:
+        _analysis = vision_analyze(_frame, 'frame.jpg')
+        if _analysis:
+            _frame_analyses.append(_analysis)
+    _kind = 'image' if name == 'channel-image.jpg' else ('video' if name == 'video.mp4' else 'media')
+    brief = build_evidence(
+        kind=_kind, caption=caption, ocr_text=image_text,
+        visual_analysis=image_analysis, transcript=transcript,
+        frame_analyses=_frame_analyses,
+        image_bytes=media if _kind == 'image' else None,
+        frame_bytes=_frames)
+    source = brief['prompt_block']
+    _fallback = caption or image_text or image_analysis or 'آموزش منتشرشده در کانال Base Forexin'
+    source += '\n\n' + _fallback
     if image_analysis and image_analysis not in source:
         source += '\n\nتحلیل بصری آموزشی:\n' + image_analysis
     if not transcript and not caption and not image_text: return 'no-text'
-    article = make_article(source, transcript)
+    article = make_article(source, transcript, brief)
     if not article: raise RetryableIntakeError('article generation returned no draft')
     slug = slugify(article.get('slug'))
     audio = make_audio(article.get('podcast_script', ''))
@@ -1224,6 +1249,7 @@ def handle_post(post):
         preview_audio_path = 'content-control/previews/' + slug + '.mp3'
         gh_put(preview_audio_path, audio, 'Store podcast preview: ' + slug, DRAFT_REPO, binary=True, token=STAGING_PAT)
     package = make_package(article, source_link, source, transcript or image_text, audio_url)
+    attach_evidence(package, brief)
     package.setdefault('review', {})['required'] = True
     package['review']['state'] = 'waiting_for_telegram_review'
     package['review']['preview_audio_path'] = preview_audio_path
@@ -1260,9 +1286,13 @@ def handle_post(post):
         package['source']['preview_path'] = media_path
         package['source']['ocr_text'] = image_text[:12000]
         package['source']['image_analysis'] = image_analysis[:8000]
-    # Generate a real cover for private review (never published automatically).
+    # Generate a real cover only when the source itself has no brand logo.
     generated_cover = None
+    if brief.get('has_brand_logo'):
+        package.setdefault('visuals', {})['status'] = 'user_media_with_brand_logo'
     try:
+        if brief.get('has_brand_logo'):
+            raise RuntimeError('source already carries brand logo; skip fresh cover')
         import cover_generator as _cover_gen
         generated_cover, _cover_provider = _cover_gen.generate_cover(article.get('title', ''), '')
         if generated_cover:
@@ -1273,14 +1303,41 @@ def handle_post(post):
             package['visuals']['generation'] = {'provider': _cover_provider, 'approved_by': None, 'approved_at': None}
             package['visuals']['cover_verified'] = True
     except Exception as _cover_exc:
-        print('cover-generation-failed:', safe_error(_cover_exc))
+        if not brief.get('has_brand_logo'):
+            print('cover-generation-failed:', safe_error(_cover_exc))
         generated_cover = None
+    # Real per-platform variants from the user's own image (or the fresh
+    # cover when the post had no image). Logo-aware: never a second logo.
+    platform_rendered = {}
+    _platform_source = media if name == 'channel-image.jpg' else (generated_cover or (_frames[0] if _frames else None))
+    if _platform_source:
+        try:
+            from platform_assets import render_platform_set as _render_platform_set
+            _has_logo = bool(brief.get('has_brand_logo')) if _platform_source is media else False
+            platform_rendered = _render_platform_set(_platform_source, source_has_logo=_has_logo)
+        except Exception:
+            platform_rendered = {}
+    if platform_rendered:
+        _platform_files = {}
+        for _pname, _pdata in platform_rendered.items():
+            _ppath = 'content-control/previews/' + slug + '-platform-' + _pname + '.jpg'
+            try:
+                gh_put(_ppath, _pdata, 'Store platform variant: ' + slug + ' ' + _pname,
+                       DRAFT_REPO, binary=True, token=STAGING_PAT)
+                _platform_files[_pname] = _ppath
+            except Exception:
+                continue
+        if _platform_files:
+            package.setdefault('visuals', {})['platform_files'] = _platform_files
     score_package(package)
     save_package(package, lambda path: gh_text(path, DRAFT_REPO, STAGING_PAT),
                  lambda path, value, message: put_json(path, value, message, DRAFT_REPO, STAGING_PAT))
     if reel_cover:
         tg_upload('sendPhoto', 'photo', slug + '-reel-cover.jpg', reel_cover,
                   CONTENT_ADMIN_CHAT_ID, '🎬 کاور ریلز (عنوان و قلاب) — هنوز منتشر نشده است')
+    for _pname, _pdata in (platform_rendered or {}).items():
+        tg_upload('sendPhoto', 'photo', slug + '-platform-' + _pname + '.jpg', _pdata,
+                  CONTENT_ADMIN_CHAT_ID, '🖼 خروجی پلتفرمی ' + _pname + ' — هنوز منتشر نشده است')
     preview_package(CONTENT_ADMIN_CHAT_ID, package, article, audio, reel, generated_cover or (media if name == 'channel-image.jpg' else None))
     return 'preview-ready:' + slug + (':audio' if audio else ':text-only') + ':awaiting-approval'
 

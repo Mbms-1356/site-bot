@@ -17,6 +17,7 @@ import io
 import json
 import os
 import random
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -105,8 +106,32 @@ def _load_font(size, latin=False):
     return ImageFont.load_default()
 
 
+def _clean_cover_text(text):
+    """Font-safe cover text: the bundled font lacks ؟/…/+/() glyphs (boxes).
+
+    Mirrors reel_renderer._clean_text so written outputs never show squares.
+    """
+    t = str(text or '')
+    t = t.translate(str.maketrans('۰۱۲۳۴۵۶۷۸۹', '0123456789'))
+    t = t.translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
+    t = t.replace('«', '"').replace('»', '"').replace('“', '"').replace('”', '"')
+    t = t.replace('—', '-').replace('–', '-').replace('ـ', '')
+    t = t.replace('…', '...')
+    t = t.replace('+', 'و').replace('(', '').replace(')', '').replace('؟', '-')
+    return re.sub(r'\s+', ' ', t).strip()
+
+
+def _draw_rtl_text(draw, xy, text, font, fill, anchor='ra'):
+    """Draw Persian text shaped RTL so glyphs never render as boxes."""
+    try:
+        draw.text(xy, text, font=font, fill=fill, anchor=anchor,
+                  direction='rtl', language='fa')
+    except Exception:
+        draw.text(xy, text, font=font, fill=fill, anchor=anchor)
+
+
 def _wrap_persian(draw, text, font, max_width):
-    words = str(text or '').split()
+    words = _clean_cover_text(text).split()
     lines, current = [], ''
     for word in words:
         trial = (current + ' ' + word).strip()
@@ -121,7 +146,18 @@ def _wrap_persian(draw, text, font, max_width):
             current = trial
     if current:
         lines.append(current)
-    return lines[:3]
+    if len(lines) > 3:
+        lines = lines[:3]
+        lines[-1] = lines[-1].rstrip(' .،؛:؟!') + '...'
+        while lines[-1] and ' ' in lines[-1]:
+            try:
+                width = draw.textlength(lines[-1], font=font)
+            except Exception:
+                width = len(lines[-1]) * 20
+            if width <= max_width:
+                break
+            lines[-1] = lines[-1].rsplit(' ', 1)[0].rstrip(' .،؛:؟!') + '...'
+    return lines
 
 
 def _draw_candles(draw, rng, x0, y0, x1, y1, count=14):
@@ -192,23 +228,23 @@ def generate_cover_local(title, subtitle='', width=1200, height=630):
     lines = _wrap_persian(draw, title, title_font, width - 140)
     y = int(height * 0.58)
     for line in lines:
-        draw.text((width - 70, y), line, font=title_font, fill=(245, 248, 246), anchor='ra')
+        _draw_rtl_text(draw, (width - 70, y), line, title_font, (245, 248, 246), anchor='ra')
         y += 64
     if subtitle:
         sub_font = _load_font(30)
         for line in _wrap_persian(draw, subtitle, sub_font, width - 140)[:1]:
-            draw.text((width - 70, y + 4), line, font=sub_font, fill=(176, 214, 196), anchor='ra')
+            _draw_rtl_text(draw, (width - 70, y + 4), line, sub_font, (176, 214, 196), anchor='ra')
             y += 42
 
     # Risk notice strip.
     notice_font = _load_font(24)
-    notice = 'محتوای آموزشی — توصیه معاملاتی یا تضمین سود نیست'
+    notice = 'محتوای آموزشی - توصیه معاملاتی یا تضمین سود نیست'
     draw.rectangle([0, height - 52, width, height], fill=(0, 0, 0))
     try:
-        draw.text((width / 2, height - 26), notice, font=notice_font,
-                  fill=(212, 175, 55), anchor='mm')
+        _draw_rtl_text(draw, (width / 2, height - 26), notice, notice_font,
+                       (212, 175, 55), anchor='mm')
     except Exception:
-        draw.text((70, height - 40), notice, font=notice_font, fill=(212, 175, 55))
+        _draw_rtl_text(draw, (70, height - 40), notice, notice_font, (212, 175, 55))
 
     # Composite the official circular logo in the top-left safe corner.
     try:

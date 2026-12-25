@@ -253,7 +253,10 @@ def _image_slide_bytes(image_bytes):
         img = bg
     try:
         import brand_logo as _brand
-        img = _brand.overlay_on_pil_image(img, corner='top-right', fraction=0.22)
+        # Skip when the user's own image already carries the brand logo:
+        # never stamp a second logo on top of the first.
+        if not _brand.has_brand_logo(img):
+            img = _brand.overlay_on_pil_image(img, corner='top-right', fraction=0.22)
     except Exception:
         pass
     buf = io.BytesIO()

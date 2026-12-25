@@ -75,6 +75,75 @@ def _generate_cover_asset(package, put_binary, title=''):
     return data
 
 
+def _call_make_article(make_article, source, transcript='', brief=None):
+    """Call make_article with the evidence brief when the callback accepts it.
+
+    Older two-argument callbacks (and existing test doubles) keep working;
+    the real content_agent.make_article accepts the brief as third argument.
+    """
+    if brief is None:
+        return make_article(source, transcript)
+    try:
+        import inspect
+        params = list(inspect.signature(make_article).parameters.values())
+    except (TypeError, ValueError):
+        try:
+            return make_article(source, transcript, brief)
+        except TypeError:
+            return make_article(source, transcript)
+    accepts = (len(params) >= 3
+               or any(p.kind == p.VAR_POSITIONAL for p in params)
+               or any(p.kind == p.VAR_KEYWORD for p in params))
+    return make_article(source, transcript, brief) if accepts else make_article(source, transcript)
+
+
+PLATFORM_LABELS = {
+    'website_cover': 'کاور سایت 1200×630',
+    'instagram_portrait': 'اینستاگرام عمودی 1080×1350',
+    'instagram_square': 'اینستاگرام مربع 1080×1080',
+    'reels_story': 'ریلز/استوری 1080×1920',
+    'youtube_thumbnail': 'بندانگشتی یوتیوب 1280×720',
+}
+
+
+def _platform_assets_for(package, put_binary, image_bytes, source_has_logo=None):
+    """Render and privately store one variant per platform size.
+
+    Returns {name: jpeg_bytes} for delivery to the admin chat. Failures are
+    non-fatal: the package stays valid without platform variants.
+    """
+    if not image_bytes:
+        return {}
+    try:
+        from platform_assets import render_platform_set
+        rendered = render_platform_set(image_bytes, source_has_logo=source_has_logo)
+    except Exception:
+        return {}
+    if not rendered:
+        return {}
+    files = {}
+    for name, data in rendered.items():
+        path = _store_preview(put_binary, package.get('id', ''), 'platform-' + name, data, '.jpg')
+        if path:
+            files[name] = path
+    if files:
+        visuals = package.setdefault('visuals', {})
+        visuals['platform_files'] = files
+        visuals.setdefault('status', 'platform_variants_ready')
+    return rendered
+
+
+def _send_platform_assets(tg_upload, package, rendered, chat_id, menu=None):
+    """Deliver every platform variant to the admin's private chat only."""
+    if not tg_upload or not rendered:
+        return
+    slug = package.get('slug', 'content')
+    for name, data in rendered.items():
+        label = PLATFORM_LABELS.get(name, name)
+        tg_upload('sendPhoto', 'photo', f'{slug}-{name}.jpg', data, chat_id,
+                  f'🖼 خروجی {label} — هنوز منتشر نشده است', menu)
+
+
 def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_text, put_json,
                            tg_send, menu, put_binary=None, analyze_image=None,
                            drive_upload=None, drive_json=None, make_audio=None,
@@ -174,15 +243,21 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
                 tg_send(chat_id, '⚠️ عکس دریافت شد، اما متن یا تحلیل قابل‌اعتمادی پیدا نشد. لطفاً عکس واضح‌تر یا Caption آموزشی ارسال کنید.', menu)
                 return True
         caption = (msg.get('caption') or '').strip()
-        source = (caption + '\n\n' if caption else '') + extracted
+        # Evidence first: read the whole upload, then generate only from it.
+        from source_analysis import attach_evidence, build_evidence
+        brief = build_evidence(
+            kind='image', caption=caption, ocr_text=extracted,
+            visual_analysis=visual_analysis, image_bytes=data)
+        source = brief['prompt_block'] + '\n\n' + (caption + '\n\n' if caption else '') + extracted
         if visual_analysis and visual_analysis not in source:
             source += '\n\nتحلیل بصری آموزشی:\n' + visual_analysis
-        article = make_article(source, '')
+        article = _call_make_article(make_article, source, '', brief)
         if not article:
             tg_send(chat_id, '⚠️ متن عکس استخراج شد، اما تولید پیش‌نویس ناموفق بود.', menu)
             raise RetryableIntakeError('article generation returned no draft')
 
         package = make_package(article, _intake_ref(request_id), source, '')
+        attach_evidence(package, brief)
         package.setdefault('source', {})['type'] = 'image-ocr'
         package['source']['ocr_text'] = extracted[:12000]
         package['source']['image_analysis'] = visual_analysis[:8000]
@@ -222,7 +297,15 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
                     package['short_video']['format'] = 'mp4'
                     package['short_video']['aspect_ratio'] = '9:16'
 
-        cover_preview = _generate_cover_asset(package, put_binary, article.get('title', ''))
+        # Never mint a fresh cover when the upload itself already carries
+        # the brand logo: the user's own branded image is the cover.
+        cover_preview = None
+        if not brief.get('has_brand_logo'):
+            cover_preview = _generate_cover_asset(package, put_binary, article.get('title', ''))
+        else:
+            package.setdefault('visuals', {})['status'] = 'user_image_with_brand_logo'
+        platform_rendered = _platform_assets_for(
+            package, put_binary, data, source_has_logo=brief.get('has_brand_logo'))
         score_package(package)
         save_package(package, lambda path: gh_text(path),
                      lambda path, value, message: put_json(path, value, message))
@@ -247,21 +330,41 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
             if reel_preview:
                 tg_upload('sendVideo', 'video', package.get('slug', 'reel') + '.mp4', reel_preview,
                           chat_id, '🎬 پیش‌نمایش ویدیوی آموزشی کامل ۹:۱۶ — هنوز منتشر نشده است', menu)
+            _send_platform_assets(tg_upload, package, platform_rendered, chat_id, menu)
         if preview_package_fn:
             preview_package_fn(chat_id, package, article, audio_preview, reel_preview, data, False)
         tg_send(chat_id, f"✅ عکس با OCR خوانده شد و پیش‌نویس خصوصی ساخته شد.\n🔎 متن استخراج‌شده: {len(extracted)} کاراکتر\n📊 امتیاز: {package['quality']['score']}\n\n{_result_links(package)}", menu)
         return True
 
+    from source_analysis import attach_evidence, build_evidence
+    from file_intake import video_frames
+    frames = video_frames(data, name) if category == 'video' else []
+    frame_analyses = []
+    if frames and analyze_image:
+        for frame in frames:
+            analysis = analyze_image(frame, 'frame.jpg')
+            if analysis:
+                frame_analyses.append(analysis)
     extracted = transcribe(data, name) if category in ('audio', 'video') else extract_text(data, name)
+    if category == 'video' and not extracted and frame_analyses:
+        extracted = '\n'.join(frame_analyses)
     if not extracted:
-        tg_send(chat_id, '⚠️ فایل دریافت شد، اما متن قابل استخراج نبود. برای PDF اسکن‌شده و عکس، OCR در مرحله بعد فعال می‌شود.', menu)
+        tg_send(chat_id, '⚠️ فایل دریافت شد، اما متن قابل استخراج نبود. برای PDF اسکن‌شده عکس صفحات واضح‌تر یا برای ویدیو فایل صوتی واضح‌تر ارسال کنید.', menu)
         return True
-    article = make_article(extracted, '')
+    brief = build_evidence(
+        kind=category, transcript=extracted if category in ('audio', 'video') else '',
+        extracted_text=extracted if category not in ('audio', 'video') else '',
+        frame_analyses=frame_analyses, frame_bytes=frames)
+    evidence_source = extracted
+    if brief.get('prompt_block'):
+        evidence_source = brief['prompt_block'] + '\n\n' + extracted
+    article = _call_make_article(make_article, evidence_source, '', brief)
     if not article:
         tg_send(chat_id, '⚠️ فایل خوانده شد اما تولید پیش‌نویس ناموفق بود.', menu)
         raise RetryableIntakeError('article generation returned no draft')
 
     package = make_package(article, _intake_ref(request_id), extracted, extracted)
+    attach_evidence(package, brief)
     if media_path:
         package.setdefault('source', {})['media_path'] = media_path
         package['source']['preview_path'] = media_path
@@ -271,13 +374,25 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
         audio_path = _store_preview(put_binary, package['id'], 'podcast', audio_preview, '.mp3')
         if audio_path:
             package.setdefault('review', {})['preview_audio_path'] = audio_path
-    cover_preview = _generate_cover_asset(package, put_binary, article.get('title', ''))
+    if not brief.get('has_brand_logo'):
+        cover_preview = _generate_cover_asset(package, put_binary, article.get('title', ''))
+    else:
+        package.setdefault('visuals', {})['status'] = 'user_media_with_brand_logo'
+        cover_preview = None
+    platform_source = cover_preview or (frames[0] if frames else None)
+    platform_rendered = _platform_assets_for(
+        package, put_binary, platform_source,
+        source_has_logo=brief.get('has_brand_logo') if platform_source is not cover_preview else False)
     score_package(package)
     save_package(package, lambda path: gh_text(path),
                  lambda path, value, message: put_json(path, value, message))
     if audio_preview and tg_upload:
         tg_upload('sendAudio', 'audio', package.get('slug', 'podcast') + '.mp3', audio_preview,
                   chat_id, '🔊 پیش‌نمایش صوتی فایل — هنوز منتشر نشده است', menu)
+    if frames and tg_upload:
+        tg_upload('sendPhoto', 'photo', package.get('slug', 'video-frame') + '.jpg', frames[0],
+                  chat_id, '🎬 فریم استخراج‌شده از ویدیوی ورودی — هنوز منتشر نشده است', menu)
+    _send_platform_assets(tg_upload, package, platform_rendered, chat_id, menu)
     if preview_package_fn:
         preview_package_fn(chat_id, package, article, None, None, None, True,
                            data if media_path else None, name, category)
