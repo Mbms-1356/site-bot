@@ -24,11 +24,12 @@ STAGING_PAT = os.environ.get('GH_STAGING_PAT', '').strip()
 GROQ = os.environ.get('GROQ_KEY', '').strip()
 OPENROUTER = os.environ.get('OPENROUTER_KEY', '').strip()
 CONTENT_ADMIN_CHAT_ID = os.environ.get('CONTENT_ADMIN_CHAT_ID', '').strip()
-if not CONTENT_ADMIN_CHAT_ID:
-    try:
-        CONTENT_ADMIN_CHAT_ID = str(json.loads(Path('admin.json').read_text()).get('id', '')).strip()
-    except Exception:
-        CONTENT_ADMIN_CHAT_ID = ''
+try:
+    _admin_file_id = str(json.loads(Path('admin.json').read_text()).get('id', '')).strip()
+except Exception:
+    _admin_file_id = ''
+if _admin_file_id:
+    CONTENT_ADMIN_CHAT_ID = _admin_file_id
 SITE_REPO = 'Mbms-1356/forexin-site-'
 EXPECTED_DRAFT_REPO = 'Mbms-1356/mahdi-'
 DRAFT_REPO = os.environ.get('CONTENT_STAGING_REPO', EXPECTED_DRAFT_REPO).strip()
@@ -699,12 +700,12 @@ def validate_private_staging():
 
 
 def is_content_admin(chat_id):
-    configured = CONTENT_ADMIN_CHAT_ID
+    try:
+        configured = str(json.loads(Path('admin.json').read_text()).get('id', '')).strip()
+    except Exception:
+        configured = ''
     if not configured:
-        try:
-            configured = str(json.loads(Path('admin.json').read_text()).get('id', '')).strip()
-        except Exception:
-            configured = ''
+        configured = CONTENT_ADMIN_CHAT_ID
     return bool(configured) and str(chat_id) == configured
 
 
