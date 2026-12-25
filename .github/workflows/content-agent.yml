@@ -86,7 +86,7 @@ jobs:
       GITHUB_APP_INSTALLATION_ID: ${{ secrets.APP_INSTALLATION_ID_2026 }}
       GITHUB_APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY_2026 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Cache Python packages
