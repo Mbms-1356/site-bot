@@ -15,7 +15,7 @@ from reel_renderer import render_image_reel
 from brand_config import brand_links
 from health_check import run_checks, format_report
 from content_panel import (MAIN_MENU, INTAKE_MENU, QUALITY_MENU, OPERATIONS_MENU,
-                          CONTROL_MENU, COMMANDS_MENU, dashboard_text)
+                          CONTROL_MENU, COMMANDS_MENU, dashboard_text, BUTTON_GUIDE, HELP_TEXT)
 from platform_adapters import platform_status_text
 
 TOKEN = os.environ.get('TOKEN_CONTENT_AGENT', '').strip()
@@ -1449,7 +1449,12 @@ def process_once(updates_override=None):
         msg = u.get('message') or {}
         if msg and msg.get('chat', {}).get('type') == 'private':
             text = (msg.get('text') or '').strip().lower()
-            if text in ('/start', '/help'):
+            if text == '/help':
+                tg_send(msg['chat']['id'], HELP_TEXT)
+                tg_send(msg['chat']['id'], 'یکی از گزینه‌های زیر را انتخاب کنید:', MAIN_MENU)
+                results.append('private-help')
+                continue
+            if text == '/start':
                 tg_send(msg['chat']['id'], '🦁 پنل عملیاتی Forexin فعال است.\n\n📥 متن، عکس، فیلم، صوت یا PDF را همین‌جا بفرستید یا از کانال Base دریافت می‌شود.\n📝 پیش‌نمایش کامل (متن، کپشن پلتفرم‌ها، صوت و ریلز) همین‌جا برای بررسی شما ارسال می‌شود.\n✅ بدون تأیید شما هیچ‌چیز در سایت یا کانال منتشر نمی‌شود.')
                 tg_send(msg['chat']['id'], 'یکی از گزینه‌های زیر را انتخاب کنید:', MAIN_MENU)
                 results.append('private-start')
@@ -1508,7 +1513,7 @@ def process_once(updates_override=None):
                 continue
             # Give the admin visible feedback immediately; the selected report
             # may still need GitHub/RSS work below.
-            if data not in ('main', 'help', 'commands', 'intake-text', 'intake-image', 'intake-video', 'intake-audio', 'intake-document'):
+            if data not in ('main', 'help', 'button-guide', 'commands', 'intake-text', 'intake-image', 'intake-video', 'intake-audio', 'intake-document'):
                 tg_send(chat_id, '⏳ درخواست دریافت شد؛ پاسخ در حال آماده‌سازی است...')
             if data in ('dashboard', 'hub'):
                 _idx = load_index(lambda path: gh_text(path, SITE_REPO))
@@ -1532,8 +1537,12 @@ def process_once(updates_override=None):
                 tg_send(chat_id, '🧭 پنل عملیاتی\n\nتحقیق عمومی، تحلیل رقبا، تقویم محتوا، رشد قانونی، صف انتشار، آرشیو و تحلیل عملکرد از این بخش مدیریت می‌شوند.\n\n⚠️ مشتری‌یابی با پیام خصوصی یا استخراج اعضای رقبا فعال نیست؛ فقط جذب اختیاری و مبتنی بر محتوای عمومی مجاز است.', OPERATIONS_MENU)
             elif data == 'control':
                 tg_send(chat_id, summary(load_index(lambda path: gh_text(path, SITE_REPO))), MAIN_MENU)
+            elif data == 'button-guide':
+                tg_send(chat_id, BUTTON_GUIDE, MAIN_MENU)
+            elif data == 'help':
+                tg_send(chat_id, HELP_TEXT, MAIN_MENU)
             elif data == 'commands':
-                tg_send(chat_id, '📋 دستورات سریع کارخانه محتوا\n\nاز این بخش می‌توانید نوع ورودی و گزارش موردنظر را سریع انتخاب کنید.\n\nفرمان‌های متنی: /start  /status  /control  /drafts', COMMANDS_MENU)
+                tg_send(chat_id, '📋 دستورات سریع کارخانه محتوا\n\nاز این بخش می‌توانید نوع ورودی و گزارش موردنظر را سریع انتخاب کنید.\n\nفرمان‌های متنی: /start  /status  /control  /drafts  /help', COMMANDS_MENU)
             elif data == 'main':
                 tg_send(chat_id, 'منوی اصلی:', MAIN_MENU)
             elif data == 'drafts':

@@ -184,9 +184,8 @@ def generate_cover_local(title, subtitle='', width=1200, height=630):
     _draw_candles(draw, rng, int(width * 0.06), int(height * 0.16),
                   int(width * 0.94), int(height * 0.52), count=16)
 
-    # Brand label.
-    brand_font = _load_font(30, latin=True)
-    draw.text((width - 56, 44), 'FOREXIN', font=brand_font, fill=(212, 175, 55), anchor='ra')
+    # Brand label is the official circular logo (composited after rendering
+    # so the shadow/alpha blending is clean). See brand_logo.py.
 
     # Persian title block (right-aligned, safe area).
     title_font = _load_font(52)
@@ -211,8 +210,14 @@ def generate_cover_local(title, subtitle='', width=1200, height=630):
     except Exception:
         draw.text((70, height - 40), notice, font=notice_font, fill=(212, 175, 55))
 
+    # Composite the official circular logo in the top-left safe corner.
+    try:
+        import brand_logo as _brand
+        img = _brand.overlay_on_pil_image(img, corner='top-left', fraction=0.17)
+    except Exception:
+        pass
     buffer = io.BytesIO()
-    img.save(buffer, format='JPEG', quality=88)
+    img.convert('RGB').save(buffer, format='JPEG', quality=88)
     return buffer.getvalue()
 
 
@@ -222,6 +227,11 @@ def generate_cover(title, subtitle=''):
         try:
             data = generate_cover_external(title)
             if data:
+                try:
+                    import brand_logo as _brand
+                    data = _brand.branded_cover_bytes(data)
+                except Exception:
+                    pass
                 return data, PROVIDER_EXTERNAL
         except Exception:
             pass  # fall through to the always-available local renderer

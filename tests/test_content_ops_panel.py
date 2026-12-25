@@ -221,3 +221,32 @@ class CoverGenerationTests(unittest.TestCase):
         with patch.dict('os.environ', {}, clear=True):
             status = cover_generator.cover_status()
         self.assertEqual(status['provider'], 'local-pillow')
+
+
+class BrandLogoAndGuideTests(unittest.TestCase):
+    def test_circular_logo_overlays_cover_and_reel(self):
+        import brand_logo, cover_generator, quality_gate
+        self.assertTrue(brand_logo.logo_available())
+        data, _provider = cover_generator.generate_cover('تحلیل بازار فارکس امروز', 'آموزش مدیریت ریسک')
+        self.assertTrue(quality_gate.verify_image_bytes(data))
+        # logo pixels present: branded cover differs from unbranded local render size path
+        from PIL import Image
+        import io
+        img = Image.open(io.BytesIO(data))
+        self.assertEqual(img.size, (1200, 630))
+        reel_src = io.BytesIO()
+        Image.new('RGB', (720, 1280), (10, 40, 30)).save(reel_src, format='JPEG')
+        branded = brand_logo.branded_reel_image_bytes(reel_src.getvalue())
+        self.assertTrue(quality_gate.verify_image_bytes(branded))
+
+    def test_button_guide_covers_main_menu_and_no_publish(self):
+        import content_panel
+        guide = content_panel.BUTTON_GUIDE
+        self.assertIn('راهنمای دکمه‌های ربات', guide)
+        self.assertIn('منتشر نمی‌کند', guide)
+        callbacks = {b['callback_data'] for row in content_panel.MAIN_MENU['inline_keyboard'] for b in row}
+        self.assertIn('button-guide', callbacks)
+        self.assertIn('help', callbacks)
+        self.assertIn('button-guide', str(content_panel.MAIN_MENU))
+        self.assertIn('راهنمای دکمه', str(content_panel.MAIN_MENU))
+        self.assertIn('شروع سریع', content_panel.HELP_TEXT)

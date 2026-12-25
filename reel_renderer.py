@@ -68,6 +68,13 @@ def render_image_reel(image_bytes: bytes, audio_bytes: bytes, caption_text: str 
     """Render the complete narration; never truncate it to an arbitrary duration."""
     if not image_bytes or not audio_bytes:
         return None
+    # Brand the source still with the circular logo (top-right safe corner,
+    # clear of the bottom subtitle area) before rendering.
+    try:
+        import brand_logo as _brand
+        image_bytes = _brand.branded_reel_image_bytes(image_bytes)
+    except Exception:
+        pass
     with tempfile.TemporaryDirectory() as tmp:
         image = Path(tmp) / 'image.jpg'
         audio = Path(tmp) / 'audio.mp3'

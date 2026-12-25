@@ -137,7 +137,16 @@ def send_event_card(key, caption):
         send_message(caption)
         return
     try:
-        with card.open('rb') as image:
+        with card.open('rb') as _raw_image:
+            _image_bytes = _raw_image.read()
+        try:
+            import brand_logo as _brand
+            _image_bytes = _brand.overlay_on_image(
+                _image_bytes, corner='top-left', fraction=0.16)
+        except Exception:
+            pass
+        import io as _io
+        with _io.BytesIO(_image_bytes) as image:
             response = requests.post(
                 f'https://api.telegram.org/bot{TOKEN}/sendPhoto',
                 data={
