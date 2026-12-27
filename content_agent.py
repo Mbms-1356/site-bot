@@ -1294,7 +1294,10 @@ def handle_post(post):
         if brief.get('has_brand_logo'):
             raise RuntimeError('source already carries brand logo; skip fresh cover')
         import cover_generator as _cover_gen
-        generated_cover, _cover_provider = _cover_gen.generate_cover(article.get('title', ''), '')
+        _cover_hook = (((package.get('short_video') or {}).get('hooks') or [''])[0]
+                       if isinstance(package.get('short_video'), dict) else '')
+        generated_cover, _cover_provider = _cover_gen.generate_cover(
+            article.get('title', ''), '', _cover_hook)
         if generated_cover:
             _cover_path = 'content-control/previews/' + slug + '-cover.jpg'
             gh_put(_cover_path, generated_cover, 'Generate private cover: ' + slug, DRAFT_REPO, binary=True, token=STAGING_PAT)

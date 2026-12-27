@@ -27,12 +27,107 @@ PROVIDER_EXTERNAL = 'external-api'
 
 # English prompt used only for the optional external provider. The local
 # renderer draws the Persian title itself, so no fake text is requested.
+# The scene/palette follow the detected topic (cover_art.TOPICS) and the
+# hook, so an external cover illustrates the same subject as the local one.
 EXTERNAL_PROMPT_TEMPLATE = (
-    'Professional forex education cover art about "{title}", dark green and gold '
-    'palette, abstract candlestick chart, modern financial background, clean '
-    'composition with empty space for a headline, no text, no numbers, no logo, '
-    'no watermark, no buy or sell signal, no profit promise'
+    'Professional forex education cover art about "{title}", topic: {topic}, '
+    'illustrated scene: {scene}, palette {palette}, headline space on the right '
+    'side, modern financial background, clean composition, no text, no numbers, '
+    'no logo, no watermark, no buy or sell signal, no profit promise'
 )
+
+TOPIC_PROMPTS = {
+    'risk': ('risk management', 'a protective shield with a check mark above a red stop-loss line',
+             'deep green and gold'),
+    'journal': ('trading journal', 'an open notebook with a checklist and a pencil',
+                'warm dark brown and gold'),
+    'session': ('market sessions', 'a large clock showing the London and New York session overlap',
+                'deep navy blue and gold'),
+    'news': ('economic calendar news', 'a calendar page with a rising announcement bell',
+             'deep plum red and gold'),
+    'scenario': ('trading scenario planning', 'a branching path fork with two chart routes',
+                 'deep violet and gold'),
+    'psychology': ('trading psychology', 'a calm human head silhouette with a steady candle chart inside',
+                  'warm amber and gold'),
+    'lit': ('liquidity (LIT) education', 'price sweeping into a marked liquidity zone',
+            'deep teal and gold'),
+    'chart': ('chart analysis', 'candlestick chart with support and resistance zones',
+              'dark green and gold'),
+    'basics': ('forex basics for beginners', 'three ascending steps with a small candlestick chart',
+               'dark teal and gold'),
+}
+
+
+def external_prompt(title, subtitle='', hook=''):
+    """Build the topic-aware English prompt for the external provider."""
+    try:
+        import cover_art
+        scene, badge, _palette = cover_art.detect_topic(title, subtitle, hook)
+    except Exception:
+        scene, badge = 'chart', 'تحلیل بازار فارکس'
+    topic, scene_desc, palette = TOPIC_PROMPTS.get(
+        scene, ('chart analysis', 'candlestick chart', 'dark green and gold'))
+    focus = ' '.join(str(x or '').strip() for x in (subtitle, hook) if str(x or '').strip())
+    return EXTERNAL_PROMPT_TEMPLATE.format(
+        title=str(title or '')[:120], topic=topic,
+        scene=scene_desc + (', mood: ' + focus[:120] if focus else ''),
+        palette=palette)
+
+
+def overlay_cover_text(image_bytes, title, subtitle='', hook='', width=1200, height=630):
+    """Set the bold Persian headline + hook on an external background image.
+
+    The external model is asked for no text (AI text is unreliable); the
+    real Persian title/hook are drawn here with the bundled Kufi font, on a
+    dark translucent panel, plus the standard risk notice.
+    """
+    from PIL import Image, ImageDraw
+    import cover_art
+    img = Image.open(io.BytesIO(image_bytes)).convert('RGB')
+    img = img.resize((width, height), Image.Resampling.LANCZOS)
+    draw = ImageDraw.Draw(img, 'RGBA')
+    # Dark translucent panel on the right (RTL headline side).
+    panel_w = int(width * 0.52)
+    draw.rounded_rectangle([width - panel_w - 28, 28, width - 28, height - 80],
+                           radius=24, fill=(4, 18, 14, 168), outline=(212, 175, 55), width=3)
+    x_right = width - 64
+    y = int(height * 0.16)
+    title_clean = cover_art._clean(title) or cover_art._clean(hook) or 'تحلیل بازار فارکس'
+    lines, title_font = [], cover_art._font(54, kufi=True)
+    for size in (54, 48, 42, 36):
+        title_font = cover_art._font(size, kufi=True)
+        lines = cover_art._wrap(draw, title_clean, title_font, panel_w - 72, max_lines=3)
+        if len(lines) <= 1 or len(lines[-1].split()) >= 2:
+            break
+    for line in lines:
+        cover_art._draw_shadow_text(draw, (x_right, y), line, title_font, cover_art.WHITE)
+        y += int(title_font.size * 1.28)
+    hook_clean = cover_art._clean(hook)
+    if hook_clean and hook_clean != title_clean:
+        y += 14
+        hook_font = cover_art._font(28, kufi=False)
+        for hsize in (28, 26, 24, 22):
+            hook_font = cover_art._font(hsize, kufi=False)
+            hook_lines = cover_art._wrap(draw, hook_clean, hook_font,
+                                         panel_w - 100, max_lines=2)
+            if len(hook_lines) == 1 or len(hook_lines[-1].split()) >= 3:
+                break
+        for line in hook_lines:
+            y = cover_art._chip(draw, x_right, y, line, hook_font) + 10
+    elif subtitle:
+        sub_font = cover_art._font(28, kufi=False)
+        for line in cover_art._wrap(draw, subtitle, sub_font, panel_w - 72, max_lines=1):
+            cover_art._draw_shadow_text(draw, (x_right, y + 6), line, sub_font,
+                                        (190, 224, 205))
+            y += 40
+    notice_font = cover_art._font(22, kufi=False)
+    notice = 'محتوای آموزشی - توصیه معاملاتی یا تضمین سود نیست'
+    draw.rectangle([0, height - 52, width, height], fill=(0, 0, 0))
+    cover_art._draw_shadow_text(draw, (width / 2, height - 26), notice, notice_font,
+                                cover_art.GOLD, anchor='mm', shadow=None, offset=0)
+    buf = io.BytesIO()
+    img.convert('RGB').save(buf, format='JPEG', quality=88)
+    return buf.getvalue()
 
 
 def _external_api_key():
@@ -46,12 +141,12 @@ def _external_base_url():
             or 'https://api.openai.com/v1').rstrip('/')
 
 
-def generate_cover_external(title, timeout=120):
+def generate_cover_external(title, subtitle='', hook='', timeout=120):
     """Generate one cover via an OpenAI-compatible image API. Returns JPEG bytes."""
     key = _external_api_key()
     if not key:
         raise RuntimeError('external image API key is not configured')
-    prompt = EXTERNAL_PROMPT_TEMPLATE.format(title=str(title)[:120])
+    prompt = external_prompt(title, subtitle, hook)
     body = json.dumps({
         'model': os.environ.get('OPENAI_IMAGE_MODEL', 'gpt-image-1'),
         'prompt': prompt,
@@ -114,7 +209,9 @@ def _clean_cover_text(text):
     t = str(text or '')
     t = t.translate(str.maketrans('۰۱۲۳۴۵۶۷۸۹', '0123456789'))
     t = t.translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
-    t = t.replace('«', '"').replace('»', '"').replace('“', '"').replace('”', '"')
+    # Quote marks render as box glyphs in the bundled fonts: drop them.
+    t = t.replace('«', ' ').replace('»', ' ').replace('“', ' ').replace('”', ' ')
+    t = t.replace('"', ' ')
     t = t.replace('—', '-').replace('–', '-').replace('ـ', '')
     t = t.replace('…', '...')
     t = t.replace('+', 'و').replace('(', '').replace(')', '').replace('؟', '-')
@@ -182,8 +279,19 @@ def _draw_candles(draw, rng, x0, y0, x1, y1, count=14):
         draw.rectangle([cx - half, top, cx + half, bottom], fill=color)
 
 
-def generate_cover_local(title, subtitle='', width=1200, height=630):
-    """Render a branded cover locally with Pillow. Returns JPEG bytes."""
+def generate_cover_local(title, subtitle='', width=1200, height=630, hook=''):
+    """Render a topic-illustrated branded cover locally with Pillow.
+
+    The illustration scene, palette and badge are chosen from the title /
+    subtitle / hook topic (see cover_art.py); the headline is set in the
+    bold Kufi Persian display font with a highlighted hook chip.
+    """
+    try:
+        import cover_art
+        return cover_art.render_illustrated_cover(
+            title, subtitle, hook, width=width, height=height)
+    except Exception:
+        pass
     from PIL import Image, ImageDraw, ImageFilter
 
     rng = random.Random(20261226)
@@ -257,12 +365,16 @@ def generate_cover_local(title, subtitle='', width=1200, height=630):
     return buffer.getvalue()
 
 
-def generate_cover(title, subtitle=''):
+def generate_cover(title, subtitle='', hook=''):
     """Generate a real cover image. Returns (jpeg_bytes, provider_name)."""
     if _external_api_key():
         try:
-            data = generate_cover_external(title)
+            data = generate_cover_external(title, subtitle, hook)
             if data:
+                try:
+                    data = overlay_cover_text(data, title, subtitle, hook)
+                except Exception:
+                    pass
                 try:
                     import brand_logo as _brand
                     data = _brand.branded_cover_bytes(data)
@@ -271,7 +383,7 @@ def generate_cover(title, subtitle=''):
                 return data, PROVIDER_EXTERNAL
         except Exception:
             pass  # fall through to the always-available local renderer
-    return generate_cover_local(title, subtitle), PROVIDER_LOCAL
+    return generate_cover_local(title, subtitle, hook=hook), PROVIDER_LOCAL
 
 
 def cover_status():

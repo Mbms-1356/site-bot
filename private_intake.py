@@ -50,7 +50,7 @@ def _store_preview(put_binary, package_id, label, data, suffix):
     return path
 
 
-def _generate_cover_asset(package, put_binary, title=''):
+def _generate_cover_asset(package, put_binary, title='', hook=''):
     """Generate a real cover, store it privately, and mark visuals.
 
     Returns JPEG bytes (also stored) or None. Failures are non-fatal: the
@@ -59,7 +59,15 @@ def _generate_cover_asset(package, put_binary, title=''):
     if generate_cover is None:
         return None
     try:
-        data, provider = generate_cover(title or package.get('article', {}).get('title', ''), '')
+        article = package.get('article', {}) or {}
+        if not hook:
+            hooks = (package.get('short_video') or {}).get('hooks') or []
+            hook = hooks[0] if hooks else ''
+        try:
+            data, provider = generate_cover(
+                title or article.get('title', ''), article.get('description', ''), hook)
+        except TypeError:
+            data, provider = generate_cover(title or article.get('title', ''), '')
     except Exception:
         return None
     if not data:

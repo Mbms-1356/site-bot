@@ -42,7 +42,9 @@ def _clean_text(text: str) -> str:
     t = t.translate(str.maketrans('۰۱۲۳۴۵۶۷۸۹', '0123456789'))
     # Arabic-Indic digits too.
     t = t.translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
-    t = t.replace('«', '"').replace('»', '"').replace('“', '"').replace('”', '"')
+    # Quote marks render as box glyphs in the bundled fonts: drop them.
+    t = t.replace('«', ' ').replace('»', ' ').replace('“', ' ').replace('”', ' ')
+    t = t.replace('"', ' ')
     t = t.replace('—', '-').replace('–', '-').replace('ـ', '')
     # Bundled NotoSansArabic-Bold lacks some Latin symbols in RTL runs
     # ('+', parentheses and '؟' rendered as boxes on the cover slide).
@@ -297,6 +299,11 @@ def render_cover_image(title: str = '', hook: str = ''):
     before the video so the admin reviews hook and cover first.
     """
     try:
+        import cover_art
+        return cover_art.render_reel_cover_art(title, hook, width=W, height=H)
+    except Exception:
+        pass
+    try:
         return _slide_bytes('cover', title=title, hook=hook)
     except Exception:
         return None
@@ -324,10 +331,15 @@ def render_image_reel(image_bytes: bytes, audio_bytes: bytes, caption_text: str 
             return None
 
         # --- Build slides -------------------------------------------------
-        segments = []  # (path, seconds)
+        segments = []
         try:
             cover_path = tmp_p / 'seg_cover.jpg'
-            cover_path.write_bytes(_slide_bytes('cover', title=title, hook=hook))
+            try:
+                import cover_art
+                cover_bytes = cover_art.render_reel_cover_art(title, hook, width=W, height=H)
+            except Exception:
+                cover_bytes = _slide_bytes('cover', title=title, hook=hook)
+            cover_path.write_bytes(cover_bytes)
             segments.append(cover_path)
         except Exception:
             pass
