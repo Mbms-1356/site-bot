@@ -23,6 +23,19 @@ PAT = github_token()
 STAGING_PAT = os.environ.get('GH_STAGING_PAT', '').strip()
 GROQ = os.environ.get('GROQ_KEY', '').strip()
 OPENROUTER = os.environ.get('OPENROUTER_KEY', '').strip()
+# Free-only mode (default ON): the bot must not depend on paid APIs.
+# Text uses OpenRouter ":free" models first, then the free Groq tier, then a
+# local extractive fallback. Vision uses free OpenRouter vision models.
+# Speech stays on free edge-tts. Set CONTENT_FREE_ONLY=0 only if the owner
+# explicitly wants a paid model again.
+FREE_ONLY = os.environ.get('CONTENT_FREE_ONLY', '1').strip() not in ('0', 'false', 'False')
+FREE_TEXT_MODELS = ('qwen/qwen3-next-80b-a3b-instruct:free', 'meta-llama/llama-3.3-70b-instruct:free',
+                    'deepseek/deepseek-chat-v3-0324:free', 'google/gemma-3-27b-it:free',
+                    'mistralai/mistral-small-3.2-24b-instruct:free')
+FREE_VISION_MODELS = ('meta-llama/llama-3.2-11b-vision-instruct:free', 'google/gemma-3-4b-it:free',
+                      'qwen/qwen2.5-vl-7b-instruct:free')
+PAID_TEXT_MODEL = 'openai/gpt-4o-mini'
+PAID_VISION_MODEL = 'openai/gpt-4o-mini'
 CONTENT_ADMIN_CHAT_ID = os.environ.get('CONTENT_ADMIN_CHAT_ID', '').strip()
 try:
     _admin_file_id = str(json.loads(Path('admin.json').read_text()).get('id', '')).strip()
@@ -1088,7 +1101,7 @@ def transcribe(data, name='media.mp3'):
 
 
 def vision_analyze(data, name='image.jpg'):
-    if not OPENROUTER or not data or len(data) > 12 * 1024 * 1024:
+    if not data or len(data) > 12 * 1024 * 1024:
         return ''
     if (name or '').lower().endswith('trade-report.jpg'):
         try:
@@ -1098,18 +1111,34 @@ def vision_analyze(data, name='image.jpg'):
             _vision_prompt = ''
     else:
         _vision_prompt = ''
-    try:
+    prompt_text = _vision_prompt or 'این تصویر را با دقت و فقط بر اساس چیزهایی که واقعاً دیده می‌شود بررسی کن. پاسخ فارسی را دقیقاً با این بخش‌ها بده: «متن قابل‌خواندن تصویر»، «مشاهدات قطعی درباره چیدمان یا نمودار»، «بخش‌های ناخوانا یا نامطمئن». متن را حدس نزن و اگر خوانا نیست بنویس ناخوانا. درباره بروکر، سرمایه، سود، نهادها یا پیام آموزشی چیزی اضافه نکن مگر اینکه در خود تصویر به‌وضوح دیده شود. هیچ سیگنال خرید/فروش یا پیش‌بینی قطعی نده.'
+    if OPENROUTER:
         mime = 'image/png' if name.lower().endswith('.png') else 'image/jpeg'
-        payload = {'model': 'openai/gpt-4o-mini', 'messages': [{
-            'role': 'user', 'content': [
-                {'type': 'text', 'text': _vision_prompt or 'این تصویر را با دقت و فقط بر اساس چیزهایی که واقعاً دیده می‌شود بررسی کن. پاسخ فارسی را دقیقاً با این بخش‌ها بده: «متن قابل‌خواندن تصویر»، «مشاهدات قطعی درباره چیدمان یا نمودار»، «بخش‌های ناخوانا یا نامطمئن». متن را حدس نزن و اگر خوانا نیست بنویس ناخوانا. درباره بروکر، سرمایه، سود، نهادها یا پیام آموزشی چیزی اضافه نکن مگر اینکه در خود تصویر به‌وضوح دیده شود. هیچ سیگنال خرید/فروش یا پیش‌بینی قطعی نده.'},
-                {'type': 'image_url', 'image_url': {'url': 'data:' + mime + ';base64,' + base64.b64encode(data).decode()}}
-            ]}], 'temperature': 0.2, 'max_tokens': 900}
-        raw = http('https://openrouter.ai/api/v1/chat/completions', json.dumps(payload).encode(), {
-            'Authorization': 'Bearer ' + OPENROUTER, 'Content-Type': 'application/json'})
-        return json.loads(raw)['choices'][0]['message']['content'].strip()
+        models = FREE_VISION_MODELS if FREE_ONLY else (PAID_VISION_MODEL,) + FREE_VISION_MODELS
+        for model in models:
+            try:
+                payload = {'model': model, 'messages': [{
+                    'role': 'user', 'content': [
+                        {'type': 'text', 'text': prompt_text},
+                        {'type': 'image_url', 'image_url': {'url': 'data:' + mime + ';base64,' + base64.b64encode(data).decode()}}
+                    ]}], 'temperature': 0.2, 'max_tokens': 900}
+                raw = http('https://openrouter.ai/api/v1/chat/completions', json.dumps(payload).encode(), {
+                    'Authorization': 'Bearer ' + OPENROUTER, 'Content-Type': 'application/json'})
+                content = json.loads(raw)['choices'][0]['message']['content'].strip()
+                if content:
+                    return content
+            except Exception:
+                continue
+    # Free local fallback: OCR only, no invented vision claims.
+    try:
+        local_text = ocr_image(data, name)
     except Exception:
+        local_text = ''
+    if _vision_prompt:
+        # Trade-report mode needs structured levels; never fabricate them
+        # from OCR alone. The caller will ask the admin for corrections.
         return ''
+    return local_text
 
 
 def make_article(source, transcript, brief=None):
@@ -1126,17 +1155,74 @@ def make_article(source, transcript, brief=None):
 reel_script باید روایتی مستقل و کامل از همان موضوع باشد؛ با شروع قلاب‌دار، توضیح روشن، یک مثال آموزشی، جمع‌بندی و دعوت غیرتحمیلی به مطالعه ادامه مطلب. ادعای سود قطعی یا سیگنال نداشته باشد.
 CONTENT:
 ''' + source[:12000] + '\nTRANSCRIPT:\n' + transcript[:30000]
-    if not OPENROUTER: return None
-    try:
-        payload = {'model': 'openai/gpt-4o-mini', 'messages': [
-            {'role': 'system', 'content': 'You produce safe, factual Persian educational content. Return JSON only.'},
-            {'role': 'user', 'content': prompt}], 'temperature': 0.3, 'response_format': {'type': 'json_object'}}
-        raw = http('https://openrouter.ai/api/v1/chat/completions', json.dumps(payload).encode(), {
-            'Authorization': 'Bearer ' + OPENROUTER, 'Content-Type': 'application/json'})
-        text = json.loads(raw)['choices'][0]['message']['content']
-        return json.loads(text)
-    except Exception:
-        return None
+    def _parse_json_text(text):
+        text = (text or '').replace('```json', '').replace('```', '').strip()
+        start, end = text.find('{'), text.rfind('}')
+        if start < 0 or end <= start:
+            return None
+        try:
+            value = json.loads(text[start:end + 1])
+            return value if isinstance(value, dict) else None
+        except Exception:
+            return None
+
+    def _local_article():
+        # Zero-cost extractive fallback: build a review draft directly from
+        # the admin's own source text. No invented claims, no external API.
+        combined = ' '.join(x for x in ((source or '')[:12000], (transcript or '')[:30000]) if x).strip()
+        combined = re.sub(r'\s+', ' ', combined)
+        if not combined:
+            return None
+        sentences = [s.strip() for s in re.split(r'(?<=[.!؟\n])\s+', combined) if s.strip()]
+        body = sentences[:8] or [combined[:1200]]
+        words = re.findall(r'[آ-ی]{3,}', combined)
+        keywords = []
+        for word in words:
+            if word not in keywords and len(keywords) < 8:
+                keywords.append(word)
+        title = (body[0][:70] if body else 'آموزش فارکس Forexin').strip()
+        excerpt = ' '.join(body[:2])[:500]
+        script = ' '.join(body)[:2500]
+        return {'slug': 'forexin-lesson-' + str(int(time.time())), 'title': title,
+                'seo_title': title[:60], 'description': excerpt[:155],
+                'keywords': keywords or ['فارکس', 'آموزش'], 'body': body,
+                'excerpt': excerpt, 'podcast_script': script,
+                'reel_script': script[:1800], 'category': 'آموزش',
+                '_provider': 'local_free_fallback'}
+
+    # 1) OpenRouter free models (require the free OpenRouter key only).
+    if OPENROUTER:
+        models = FREE_TEXT_MODELS if FREE_ONLY else (PAID_TEXT_MODEL,) + FREE_TEXT_MODELS
+        for model in models:
+            try:
+                payload = {'model': model, 'messages': [
+                    {'role': 'system', 'content': 'You produce safe, factual Persian educational content. Return JSON only.'},
+                    {'role': 'user', 'content': prompt}], 'temperature': 0.3}
+                if model == PAID_TEXT_MODEL:
+                    payload['response_format'] = {'type': 'json_object'}
+                raw = http('https://openrouter.ai/api/v1/chat/completions', json.dumps(payload).encode(), {
+                    'Authorization': 'Bearer ' + OPENROUTER, 'Content-Type': 'application/json'})
+                parsed = _parse_json_text(json.loads(raw)['choices'][0]['message']['content'])
+                if parsed:
+                    return parsed
+            except Exception:
+                continue
+    # 2) Groq free tier (chat model), same JSON contract.
+    if GROQ:
+        try:
+            payload = {'model': 'llama-3.3-70b-versatile', 'messages': [
+                {'role': 'system', 'content': 'You produce safe, factual Persian educational content. Return JSON only.'},
+                {'role': 'user', 'content': prompt}], 'temperature': 0.3,
+                'response_format': {'type': 'json_object'}}
+            raw = http('https://api.groq.com/openai/v1/chat/completions', json.dumps(payload).encode(), {
+                'Authorization': 'Bearer ' + GROQ, 'Content-Type': 'application/json'})
+            parsed = _parse_json_text(json.loads(raw)['choices'][0]['message']['content'])
+            if parsed:
+                return parsed
+        except Exception:
+            pass
+    # 3) Fully local, zero-cost fallback.
+    return _local_article()
 
 
 def slugify(s):

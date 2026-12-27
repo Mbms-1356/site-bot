@@ -77,6 +77,9 @@ jobs:
       # private chat and publishes nothing. The owner reviews and posts manually.
       # CONTENT_PUBLISH_CHANNEL is intentionally unset in manual mode.
       CONTENT_MANUAL_DELIVERY_ONLY: '1'
+      # Free-only: free-tier models + local fallbacks + free edge-tts.
+      # No paid API is required or used by default.
+      CONTENT_FREE_ONLY: '1'
       CONTENT_RUN_SECONDS: '19800'
       CONTENT_SHUTDOWN_GRACE_SECONDS: '480'
       GROQ_KEY: ${{ secrets.GROQ_KEY }}

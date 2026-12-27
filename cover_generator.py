@@ -367,7 +367,8 @@ def generate_cover_local(title, subtitle='', width=1200, height=630, hook=''):
 
 def generate_cover(title, subtitle='', hook=''):
     """Generate a real cover image. Returns (jpeg_bytes, provider_name)."""
-    if _external_api_key():
+    free_only = os.environ.get('CONTENT_FREE_ONLY', '1').strip() not in ('0', 'false', 'False')
+    if _external_api_key() and not free_only:
         try:
             data = generate_cover_external(title, subtitle, hook)
             if data:
@@ -388,6 +389,7 @@ def generate_cover(title, subtitle='', hook=''):
 
 def cover_status():
     """Report which provider would be used, without exposing any secret."""
-    if _external_api_key():
+    free_only = os.environ.get('CONTENT_FREE_ONLY', '1').strip() not in ('0', 'false', 'False')
+    if _external_api_key() and not free_only:
         return {'provider': PROVIDER_EXTERNAL, 'mode': 'external_api_configured'}
     return {'provider': PROVIDER_LOCAL, 'mode': 'local_pillow_no_secret_required'}

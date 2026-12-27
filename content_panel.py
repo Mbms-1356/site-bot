@@ -10,6 +10,7 @@ so the private-review flow cannot leak a public link.
 # Root operations panel. One clear entry per job instead of overlapping menus.
 MAIN_MENU = {'inline_keyboard': [
     [{'text': '🏠 داشبورد عملیات', 'callback_data': 'dashboard'}],
+    [{'text': '📊 گزارش معامله', 'callback_data': 'intake-trade'}],
     [{'text': '📥 دریافت محتوا', 'callback_data': 'intake'},
      {'text': '📝 پیش‌نویس‌ها', 'callback_data': 'drafts'}],
     [{'text': '🧪 کیفیت و سلامت', 'callback_data': 'quality-panel'},
@@ -158,6 +159,7 @@ BUTTON_GUIDE = (
     '🔙 پنل اصلی — برگشت به منوی اصلی.\n'
     '🏠 داشبورد — برگشت به داشبورد عملیات.\n\n'
     '🔒 قانون طلایی: ربات هرچه بسازد فقط همین‌جا در گفت‌وگوی خصوصی تحویل می‌دهد و هیچ‌چیز را منتشر نمی‌کند؛ انتشار دستی با خودتان است.\n'
+    '🆓 حالت رایگان: متن و ویژن از مدل‌های رایگان، صدا از edge-tts رایگان و کاور از رندر محلی؛ هیچ سرویس پولی لازم نیست.\n'
     '⌨️ فرمان‌های متنی: /start پنل اصلی | /help راهنما | /status وضعیت | /control کنترل | /drafts پیش‌نویس‌ها'
 )
 

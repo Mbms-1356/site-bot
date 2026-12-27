@@ -244,15 +244,20 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
         put_binary(media_path, archive_data, 'Store private review preview ' + category)
 
     if category == 'image':
-        extracted = ocr_image(data, name)
-        visual_analysis = analyze_image(data, name) if analyze_image else ''
-        # TradingView trade-report mode: triggered by the intake-trade button
-        # (stored as state['mode']) or by correction words in the photo
-        # caption. The admin's typed levels always win; ambiguous readings
-        # ask instead of inventing numbers. Private review only.
+        # TradingView trade-report mode must be detected BEFORE vision:
+        # vision_analyze only picks the structured trade-report prompt when
+        # the filename ends with 'trade-report.jpg', but Telegram photo
+        # uploads arrive as 'upload.jpg'. So detect the button state /
+        # correction caption first, keep the real name for OCR, and pass
+        # the special name only to vision. The admin's typed levels always
+        # win; ambiguous readings ask instead of inventing numbers.
+        # Private review only.
         _caption_now = (msg.get('caption') or '').strip()
         _trade_mode = (isinstance(state, dict) and state.get('mode') == 'trade-report') or bool(
             _caption_now and any(w in _caption_now for w in ('ورود', 'حد ضرر', 'هدف', 'گزارش معامله')))
+        extracted = ocr_image(data, name)
+        _vision_name = 'trade-report.jpg' if _trade_mode else name
+        visual_analysis = analyze_image(data, _vision_name) if analyze_image else ''
         if _trade_mode:
             from trade_report import build_report as _build_trade_report
             _payload = {}
