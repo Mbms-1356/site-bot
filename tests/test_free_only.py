@@ -69,6 +69,7 @@ class TradeReportVisionWiringTests(unittest.TestCase):
             return ''
 
         sent = []
+        uploads = []
         with patch.object(private_intake, 'ocr_image', side_effect=fake_ocr), \
              patch.object(private_intake, 'classify', return_value='image'):
             processed = private_intake.process_private_upload(
@@ -82,15 +83,21 @@ class TradeReportVisionWiringTests(unittest.TestCase):
                 {},
                 put_binary=lambda path, data, message: None,
                 analyze_image=fake_vision,
-                tg_upload=lambda *args, **kwargs: None,
+                tg_upload=lambda *args, **kwargs: uploads.append((args, kwargs)),
             )
         self.assertTrue(processed)
         # Telegram names photos upload.jpg; vision needs the special suffix
         # to select the trade-report prompt, OCR keeps the real name.
         self.assertEqual(seen['vision'], ['trade-report.jpg'])
         self.assertEqual(seen['ocr'], ['upload.jpg'])
-        self.assertTrue(any('FOREXIN.TURKASLANI' in text for text in sent))
-        self.assertTrue(any('1:8.99' in text for text in sent))
+        # Caption-only delivery: the signal caption rides ON the branded
+        # chart photo (sendPhoto caption), not in a separate text message.
+        self.assertEqual(len(uploads), 1)
+        _args, _kwargs = uploads[0]
+        photo_caption = _args[5] if len(_args) > 5 else _kwargs.get('caption', '')
+        self.assertIn('FOREXIN.TURKASLANI', photo_caption)
+        self.assertIn('1:8.99', photo_caption)
+        self.assertFalse(any('FOREXIN.TURKASLANI' in text for text in sent))
 
 
 if __name__ == '__main__':

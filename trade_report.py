@@ -182,9 +182,20 @@ def render_caption(trade, symbol='', timeframe='', post_type='live', slogan=0,
     direction = trade.get('direction') or 'SELL'
     dir_row = ('🔴 فروش' if direction == 'SELL' else '🟢 خرید') + f' | {symbol} | {timeframe}'
     header = '📊 به‌روزرسانی معامله' if post_type == 'update' else '📊 گزارش معامله'
+    # First line of the channel format: one-line trade summary (the admin's
+    # own sample starts every caption with it).
+    if post_type == 'final':
+        state_word = 'نتیجه نهایی'
+    elif post_type == 'update':
+        state_word = 'آپدیت معامله'
+    else:
+        state_word = 'معامله باز'
+    summary_line = f'🟡 {symbol} | {direction} | {timeframe} — {state_word}'
     lines = [
-        '*FOREXIN.TURKASLANI* ✨',
-        SEP + header,
+        summary_line, '',
+        'FOREXIN.TURKASLANI ✨',
+        SEP,
+        header,
         '• تحلیل: استراتژی LIT',
         SEP, '',
         dir_row,
@@ -221,7 +232,7 @@ def render_caption(trade, symbol='', timeframe='', post_type='live', slogan=0,
     lines += [PRINCIPLES, '',
               SLOGANS[slogan] if 0 <= slogan < len(SLOGANS) else SLOGANS[0],
               SEP, GOLD_LINE,
-              '⬛ *FOREXIN.TURKASLANI* — 🟡 نقدینگی، انضباط، ریسک‌مندی', '',
+              '⬛ FOREXIN.TURKASLANI — 🟡 نقدینگی، انضباط، ریسک‌مندی', '',
               CHANNELS, '',
               f'#FOREX #LIT #LIQUIDITY #{symbol}',
               '',

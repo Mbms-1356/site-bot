@@ -320,11 +320,16 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
                 score_package(package)
                 save_package(package, lambda path: gh_text(path),
                              lambda path, value, message: put_json(path, value, message))
+                # Caption-only delivery: the branded chart goes out WITH
+                # the signal caption attached (no separate text message, no
+                # content generation). Telegram caps photo captions at
+                # 1024 chars; the caption self-check already enforces it.
+                _photo_caption = _result['caption'] + f"\n\n≈{_result.get('char_count', 0)} کاراکتر"
                 if tg_upload:
                     tg_upload('sendPhoto', 'photo', package.get('slug', 'trade-report') + '.jpg',
-                              _chart_out, chat_id,
-                              '📊 نمودار با لوگوی دایره‌ای — هنوز منتشر نشده است', menu)
-                tg_send(chat_id, _result['caption'] + f"\n\n≈{_result.get('char_count', 0)} کاراکتر", menu)
+                              _chart_out, chat_id, _photo_caption, menu)
+                else:
+                    tg_send(chat_id, _photo_caption, menu)
                 tg_send(chat_id, f"✅ کپشن گزارش معامله برای بازبینی شما ساخته شد (هنوز منتشر نشده).\n📊 ریسک به ریوارد: 1:{_result['trade']['rr']:.2f} | اصلاحات کپشن شما اعمال شد: {', '.join(_result.get('corrections_applied') or []) or '—'}\n\n{_result_links(package)}", menu)
                 return True
             tg_send(chat_id, _result.get('admin_message') or '📊 سطح‌ها خوانا نیست؛ مقادیر دقیق را در کپشن عکس بنویسید.', menu)

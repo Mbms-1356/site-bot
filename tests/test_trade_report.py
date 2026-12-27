@@ -138,7 +138,11 @@ class TradeReportCaptionTests(unittest.TestCase):
 
     def test_caption_format_rules(self):
         c = self.caption
-        self.assertIn('*FOREXIN.TURKASLANI*', c)
+        # Admin's own sample format: one-line summary first, brand without
+        # asterisks in the header block (the bottom tag keeps its bold).
+        self.assertTrue(c.startswith('🟡 XAUUSD | SELL | 5m — معامله باز'), c[:60])
+        self.assertIn('FOREXIN.TURKASLANI ✨', c)
+        self.assertIn('⬛ FOREXIN.TURKASLANI — 🟡 نقدینگی، انضباط، ریسک‌مندی', c)
         self.assertNotIn('**', c)
         self.assertIn('🔴 فروش | XAUUSD | 5m', c)
         self.assertIn('• 🔵 ورود: 3,657.901', c)
