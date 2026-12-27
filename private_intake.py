@@ -1,6 +1,7 @@
 """Private Telegram intake orchestration for the content factory."""
 import hashlib
 import io
+import json
 from pathlib import Path
 
 from content_package import make_package, score_package
@@ -245,6 +246,66 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
     if category == 'image':
         extracted = ocr_image(data, name)
         visual_analysis = analyze_image(data, name) if analyze_image else ''
+        # TradingView trade-report mode: triggered by the intake-trade button
+        # (stored as state['mode']) or by correction words in the photo
+        # caption. The admin's typed levels always win; ambiguous readings
+        # ask instead of inventing numbers. Private review only.
+        _caption_now = (msg.get('caption') or '').strip()
+        _trade_mode = (isinstance(state, dict) and state.get('mode') == 'trade-report') or bool(
+            _caption_now and any(w in _caption_now for w in ('ورود', 'حد ضرر', 'هدف', 'گزارش معامله')))
+        if _trade_mode:
+            from trade_report import build_report as _build_trade_report
+            _payload = {}
+            if visual_analysis:
+                try:
+                    _start = visual_analysis.find('{')
+                    _end = visual_analysis.rfind('}')
+                    if _start >= 0 and _end > _start:
+                        _payload = json.loads(visual_analysis[_start:_end + 1])
+                except Exception:
+                    _payload = {}
+            _result = _build_trade_report(_payload, _caption_now, post_type='live')
+            if isinstance(state, dict):
+                state.pop('mode', None)
+            if _result.get('status') == 'caption':
+                _log = _result.get('log_record') or {}
+                package = make_package({
+                    'slug': 'trade-report-' + str(_log.get('symbol') or 'xauusd').lower(),
+                    'title': f"گزارش معامله {_log.get('symbol') or ''} | {_log.get('direction') or ''}",
+                    'description': _result['caption'][:155],
+                    'seo_title': f"گزارش معامله {_log.get('symbol') or ''}",
+                    'keywords': ['گزارش معامله', 'LIT', 'مدیریت ریسک', str(_log.get('symbol') or 'XAUUSD')],
+                    'body': [_result['caption']],
+                    'excerpt': _result['caption'][:300],
+                    'podcast_script': '',
+                    'reel_script': '',
+                    'category': 'گزارش معامله',
+                }, _intake_ref(request_id), _result['caption'], '')
+                package.setdefault('source', {})['type'] = 'trade-report'
+                package['trade_report'] = {
+                    'computed': {k: _result['trade'].get(k) for k in
+                                 ('direction', 'entry', 'sl', 'tp', 'live', 'risk_points',
+                                  'reward_points', 'rr', 'open_pl_points', 'open_pl_r')},
+                    'corrections_applied': _result.get('corrections_applied', []),
+                    'char_count': _result.get('char_count'),
+                    'log_record': _log,
+                }
+                if media_path:
+                    package['source']['media_path'] = media_path
+                    package['source']['preview_path'] = media_path
+                    package['source']['media_type'] = 'image'
+                score_package(package)
+                save_package(package, lambda path: gh_text(path),
+                             lambda path, value, message: put_json(path, value, message))
+                if tg_upload:
+                    tg_upload('sendPhoto', 'photo', package.get('slug', 'trade-report') + '.jpg',
+                              data, chat_id,
+                              '📊 نمودار ورودی — هنوز منتشر نشده است', menu)
+                tg_send(chat_id, _result['caption'] + f"\n\n≈{_result.get('char_count', 0)} کاراکتر", menu)
+                tg_send(chat_id, f"✅ کپشن گزارش معامله برای بازبینی شما ساخته شد (هنوز منتشر نشده).\n📊 ریسک به ریوارد: 1:{_result['trade']['rr']:.2f} | اصلاحات کپشن شما اعمال شد: {', '.join(_result.get('corrections_applied') or []) or '—'}\n\n{_result_links(package)}", menu)
+                return True
+            tg_send(chat_id, _result.get('admin_message') or '📊 سطح‌ها خوانا نیست؛ مقادیر دقیق را در کپشن عکس بنویسید.', menu)
+            return True
         if not extracted:
             extracted = visual_analysis
             if not extracted:

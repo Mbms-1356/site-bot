@@ -1090,11 +1090,19 @@ def transcribe(data, name='media.mp3'):
 def vision_analyze(data, name='image.jpg'):
     if not OPENROUTER or not data or len(data) > 12 * 1024 * 1024:
         return ''
+    if (name or '').lower().endswith('trade-report.jpg'):
+        try:
+            from trade_report import VISION_PROMPT
+            _vision_prompt = VISION_PROMPT
+        except Exception:
+            _vision_prompt = ''
+    else:
+        _vision_prompt = ''
     try:
         mime = 'image/png' if name.lower().endswith('.png') else 'image/jpeg'
         payload = {'model': 'openai/gpt-4o-mini', 'messages': [{
             'role': 'user', 'content': [
-                {'type': 'text', 'text': 'این تصویر را با دقت و فقط بر اساس چیزهایی که واقعاً دیده می‌شود بررسی کن. پاسخ فارسی را دقیقاً با این بخش‌ها بده: «متن قابل‌خواندن تصویر»، «مشاهدات قطعی درباره چیدمان یا نمودار»، «بخش‌های ناخوانا یا نامطمئن». متن را حدس نزن و اگر خوانا نیست بنویس ناخوانا. درباره بروکر، سرمایه، سود، نهادها یا پیام آموزشی چیزی اضافه نکن مگر اینکه در خود تصویر به‌وضوح دیده شود. هیچ سیگنال خرید/فروش یا پیش‌بینی قطعی نده.'},
+                {'type': 'text', 'text': _vision_prompt or 'این تصویر را با دقت و فقط بر اساس چیزهایی که واقعاً دیده می‌شود بررسی کن. پاسخ فارسی را دقیقاً با این بخش‌ها بده: «متن قابل‌خواندن تصویر»، «مشاهدات قطعی درباره چیدمان یا نمودار»، «بخش‌های ناخوانا یا نامطمئن». متن را حدس نزن و اگر خوانا نیست بنویس ناخوانا. درباره بروکر، سرمایه، سود، نهادها یا پیام آموزشی چیزی اضافه نکن مگر اینکه در خود تصویر به‌وضوح دیده شود. هیچ سیگنال خرید/فروش یا پیش‌بینی قطعی نده.'},
                 {'type': 'image_url', 'image_url': {'url': 'data:' + mime + ';base64,' + base64.b64encode(data).decode()}}
             ]}], 'temperature': 0.2, 'max_tokens': 900}
         raw = http('https://openrouter.ai/api/v1/chat/completions', json.dumps(payload).encode(), {
@@ -1382,7 +1390,8 @@ def _process_private_queue_job(job):
         if not is_content_admin(message.get('chat', {}).get('id')):
             return 'private-message-ignored'
         processed = process_private_upload(
-            message, {}, file_bytes, transcribe, make_article,
+            message, ({'mode': 'trade-report'} if message.get('trade_report_mode') else {}),
+            file_bytes, transcribe, make_article,
             lambda path: gh_text(path, EXPECTED_DRAFT_REPO, STAGING_PAT),
             lambda path, value, text: put_json(path, value, text, EXPECTED_DRAFT_REPO, STAGING_PAT),
             tg_send, MAIN_MENU,
@@ -1564,6 +1573,11 @@ def process_once(updates_override=None):
                 continue
             chat_id = msg['chat']['id']
             with PRIVATE_QUEUE_WRITE_LOCK:
+                _pending_mode = intake_state(st, chat_id)
+                if _pending_mode == 'trade-report' and msg.get('photo'):
+                    u = json.loads(json.dumps(u))
+                    u.setdefault('message', {})['trade_report_mode'] = True
+                    intake_state(st, chat_id, '')
                 created = private_intake_queue.enqueue(
                     u, 'private_message', _private_queue_fetch, _private_queue_put)
             if created:
@@ -1593,6 +1607,12 @@ def process_once(updates_override=None):
             # may still need GitHub/RSS work below.
             if data not in ('main', 'help', 'button-guide', 'commands', 'intake-text', 'intake-image', 'intake-video', 'intake-audio', 'intake-document'):
                 tg_send(chat_id, '⏳ درخواست دریافت شد؛ پاسخ در حال آماده‌سازی است...')
+            if data == 'intake-trade':
+                intake_state(st, chat_id, 'trade-report')
+                state_save(st)
+                tg_send(chat_id, '📊 حالت گزارش معامله فعال شد.\n\nعکس نمودار TradingView را همین‌جا ارسال کنید و در کپشن عکس، سطوح قطعی را بنویسید؛ مثلاً:\nورود: 3,657.901 حد ضرر: 3,666.091 هدف: 3,584.258\n\nاعداد شما همیشه بر خوانش تصویر اولویت دارند و هیچ عددی حدس زده نمی‌شود. کپشن آماده فقط همین‌جا برای بازبینی تحویل داده می‌شود و منتشر نمی‌شود.', INTAKE_MENU)
+                results.append('callback-intake-trade')
+                continue
             if data in ('dashboard', 'hub'):
                 _idx = load_index(lambda path: gh_text(path, SITE_REPO))
                 tg_send(chat_id, dashboard_text(_idx, len(st.get('failures', []))), MAIN_MENU)
