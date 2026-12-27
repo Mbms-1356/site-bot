@@ -273,23 +273,11 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
             # The same button serves live signals, still-open updates and
             # final results (TP/SL hit): the admin's caption words decide.
             _post_type = _detect_post_type(_caption_now, _payload)
-            # Live price: prefer the exchange ticker (free public endpoint,
-            # no key) over the price printed on the chart; the chart label
-            # stays as fallback when the exchange is unreachable or the
-            # symbol has no mapping. Admin-typed live corrections in the
-            # caption still win inside build_report.
-            _exchange_live = None
-            _symbol_for_live = str(_payload.get('symbol') or '').strip().upper()
-            if _symbol_for_live and _post_type == 'live':
-                try:
-                    from exchange_price import fetch_live_price as _fetch_live
-                    _exchange_live = _fetch_live(_symbol_for_live)
-                except Exception:
-                    _exchange_live = None
-            if _exchange_live:
-                _payload = dict(_payload)
-                _payload['live'] = _exchange_live
-                _payload['live_source'] = 'exchange'
+            # Live price comes ONLY from the chart image itself (the axis
+            # label matching the last candle's colour). No external/exchange
+            # price is ever fetched for trade reports — everything needed
+            # is already in the screenshot. Admin-typed live corrections in
+            # the caption still win inside build_report.
             _result = _build_trade_report(_payload, _caption_now, post_type=_post_type)
             if isinstance(state, dict):
                 state.pop('mode', None)
