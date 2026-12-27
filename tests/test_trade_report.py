@@ -139,16 +139,19 @@ class TradeReportCaptionTests(unittest.TestCase):
 
     def test_caption_format_rules(self):
         c = self.caption
-        # Brand block leads the caption: name + Telegram/Instagram/YouTube/
-        # website links first, so they survive wherever the caption is posted.
+        # Admin rule (2026-12-27): the trade-report caption carries NO social
+        # links/handles at all — only brand name, beauty, slogan and levels.
+        # Platform symbols/links belong to the OTHER outputs (each platform
+        # leads with its own symbol in content_package), never here.
         self.assertTrue(c.startswith('✨ FOREXIN.TURKASLANI ✨'), c[:60])
-        self.assertIn('✈️ @forexin_turkaslanifree', c)
-        self.assertIn('🎓 @Forexin_Turkaslani_Base', c)
-        self.assertIn('💬 @forexinturkaslanilitcommuniti', c)
-        self.assertIn('📷 @Forexin.turkaslani', c)
-        self.assertIn('▶️ @Forexin.turkaslani', c)
-        self.assertIn('🌐 mbms-1356.github.io/forexin-site-', c)
-        self.assertLess(c.index('@forexin_turkaslanifree'), c.index('🟡 XAUUSD'))
+        self.assertIn('🟠 نقدینگی، انضباط، ریسک‌مندی 🟠', c)
+        self.assertNotIn('@', c)
+        self.assertNotIn('http', c.lower())
+        self.assertNotIn('.com', c.lower())
+        self.assertNotIn('forexin_turkaslanifree', c)
+        self.assertNotIn('Forexin_Turkaslani_Base', c)
+        self.assertNotIn('Forexin.turkaslani', c)
+        self.assertNotIn('github.io', c)
         self.assertIn('🟡 XAUUSD | SELL | 5m — معامله باز', c)
         self.assertIn('⬛ FOREXIN.TURKASLANI — 🟡 نقدینگی، انضباط، ریسک‌مندی', c)
         self.assertNotIn('**', c)
@@ -161,7 +164,7 @@ class TradeReportCaptionTests(unittest.TestCase):
         self.assertIn('• سود باز: +4.06 پوینت (+0.50R)', c)
         self.assertIn('⏳ معامله در جریان است', c)
         self.assertLessEqual(len(c), tr.CAPTION_MAX_CHARS)
-        self.assertLessEqual(tr.CAPTION_MAX_CHARS, 980)
+        self.assertLessEqual(tr.CAPTION_MAX_CHARS, 900)
         self.assertEqual(c.count('✨ «'), 1)
         self.assertTrue(c.rstrip().endswith(tr.DISCLAIMER))
         self.assertNotIn('`', c)
@@ -188,6 +191,11 @@ class TradeReportCaptionTests(unittest.TestCase):
         self.assertIn('double_asterisk', tr.self_check(trade, '**x**'))
         self.assertIn('missing_disclaimer', tr.self_check(trade, 'x'))
         self.assertIn('caption_too_long', tr.self_check(trade, 'x' * (tr.CAPTION_MAX_CHARS + 1)))
+        # Any social handle/link sneaking back into this caption is blocked.
+        self.assertIn('social_link_in_caption',
+                      tr.self_check(trade, self.caption + '\n@forexin_turkaslanifree'))
+        self.assertIn('social_link_in_caption',
+                      tr.self_check(trade, self.caption + '\nhttps://example.com'))
 
     def test_new_slogans_pass_self_check(self):
         for idx in range(len(tr.SLOGANS)):
@@ -195,6 +203,36 @@ class TradeReportCaptionTests(unittest.TestCase):
             self.assertEqual(result['status'], 'caption', result)
             self.assertIn(tr.SLOGANS[idx], result['caption'])
             self.assertLessEqual(result['char_count'], tr.CAPTION_MAX_CHARS)
+
+
+class PlatformSymbolLeadTests(unittest.TestCase):
+    """Each non-trade-report output leads with its OWN platform symbol."""
+
+    def test_each_platform_output_starts_with_its_symbol(self):
+        import content_package as cp
+        article = {'title': 'تست نماد پلتفرم', 'slug': 'symbol-test',
+                   'description': 'توضیح کوتاه آزمایشی برای بررسی نماد ابتدای خروجی.',
+                   'excerpt': 'توضیح کوتاه آزمایشی برای بررسی نماد ابتدای خروجی.',
+                   'keywords': ['مدیریت ریسک', 'LIT'],
+                   'body': [{'heading': 'قدم اول', 'content': 'متن قدم اول آموزشی.'},
+                            {'heading': 'قدم دوم', 'content': 'متن قدم دوم آموزشی.'},
+                            {'heading': 'قدم سوم', 'content': 'متن قدم سوم آموزشی.'}],
+                   'podcast_script': 'متن صوتی آزمایشی', 'reel_script': 'متن ریلز آزمایشی'}
+        pkg = cp.make_package(article, 'https://example.test/src', 'منبع آزمایشی کامل')
+        p = pkg['platforms']
+        self.assertTrue(p['instagram']['caption'].startswith(cp.PLATFORM_SYMBOLS['instagram']), p['instagram']['caption'][:40])
+        self.assertTrue(p['telegram']['text'].startswith(cp.PLATFORM_SYMBOLS['telegram']), p['telegram']['text'][:40])
+        self.assertTrue(p['whatsapp']['text'].startswith(cp.PLATFORM_SYMBOLS['whatsapp']), p['whatsapp']['text'][:40])
+        self.assertTrue(p['tiktok']['caption'].startswith(cp.PLATFORM_SYMBOLS['tiktok']), p['tiktok']['caption'][:40])
+        self.assertTrue(p['youtube']['description'].startswith(cp.PLATFORM_SYMBOLS['youtube']), p['youtube']['description'][:40])
+        self.assertTrue(p['linkedin']['text'].startswith(cp.PLATFORM_SYMBOLS['linkedin']), p['linkedin']['text'][:40])
+        self.assertTrue(p['x']['text'].startswith(cp.PLATFORM_SYMBOLS['x']), p['x']['text'][:40])
+        # Only the FIRST line must be that platform's own symbol header;
+        # full brand links at the END (brand_config) are fine and expected.
+        self.assertEqual(p['youtube']['description'].splitlines()[0], cp.PLATFORM_SYMBOLS['youtube'])
+        self.assertEqual(p['instagram']['caption'].splitlines()[0], cp.PLATFORM_SYMBOLS['instagram'])
+        self.assertNotIn('▶️ یوتیوب', p['instagram']['caption'].splitlines()[0])
+        self.assertNotIn('📷 اینستاگرام', p['youtube']['description'].splitlines()[0])
 
 
 class TradeReportButtonTests(unittest.TestCase):

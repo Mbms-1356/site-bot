@@ -8,6 +8,23 @@ from brand_config import BRAND, branded_cta
 
 PLATFORMS = ('website', 'podcast', 'instagram', 'telegram', 'whatsapp', 'tiktok', 'youtube', 'linkedin', 'x')
 
+# Official platform symbol that must lead each platform's own output
+# (admin rule, 2026-12-27): the Instagram output starts with the Instagram
+# symbol, the YouTube output with the YouTube symbol, etc. These symbols
+# belong ONLY to their own platform output — never inside the trade-report
+# caption (trade_report.py), which carries no social links/handles at all.
+PLATFORM_SYMBOLS = {
+    'instagram': '📷 اینستاگرام | FOREXIN.TURKASLANI',
+    'youtube': '▶️ یوتیوب | FOREXIN.TURKASLANI',
+    'telegram': '✈️ تلگرام | FOREXIN.TURKASLANI',
+    'whatsapp': '💬 واتساپ | FOREXIN.TURKASLANI',
+    'tiktok': '🎵 تیک‌تاک | FOREXIN.TURKASLANI',
+    'linkedin': '💼 لینکدین | FOREXIN.TURKASLANI',
+    'x': '𝕏 | FOREXIN.TURKASLANI',
+    'website': '🌐 وب‌سایت | FOREXIN.TURKASLANI',
+    'podcast': '🎧 پادکست | FOREXIN.TURKASLANI',
+}
+
 
 def slugify(value: str) -> str:
     value = re.sub(r'[^a-zA-Z0-9 -]', '', value or '').lower().strip().replace(' ', '-')
@@ -164,6 +181,12 @@ def make_package(article: Dict[str, Any], source_link: str, source_text: str,
     hashtag_text = ' '.join(tags)
     risk_notice = '⚠️ این محتوا صرفاً آموزشی است و توصیه معاملاتی یا تضمین سود نیست.'
     cta = branded_cta()
+    # Each platform output leads with its own official symbol (see
+    # PLATFORM_SYMBOLS). The symbol is a short header line, never a link
+    # dump, and it is added only to that platform's own text.
+    def _lead(platform):
+        symbol = PLATFORM_SYMBOLS.get(platform, '')
+        return (symbol + '\n') if symbol else ''
     visual_prompt = (f'کاور آموزشی حرفه‌ای درباره «{title}» برای برند Forexin؛ فضای مالی مدرن، '
                      'رنگ‌های سبز تیره و طلایی، نمودار انتزاعی بدون عدد جعلی، نورپردازی تمیز، '
                      'بدون وعده سود، بدون سیگنال خرید یا فروش، بدون لوگوی ساختگی، فضای خالی امن برای تیتر فارسی؛ '
@@ -178,23 +201,23 @@ def make_package(article: Dict[str, Any], source_link: str, source_text: str,
             hooks.append(fallback)
     if not reel_script or len(reel_script) < 220:
         reel_script = build_reel_script(article, title)
-    instagram_caption = (hooks[0] + '\n\n' + excerpt + '\n\n' +
+    instagram_caption = (_lead('instagram') + hooks[0] + '\n\n' + excerpt + '\n\n' +
                          'ذخیره کنید و برای مرور دوباره بفرستید.\n\n' + cta + '\n\n' + risk_notice)
-    telegram_text = ('📌 ' + title + '\n\n' + excerpt + '\n\n' +
+    telegram_text = (_lead('telegram') + '📌 ' + title + '\n\n' + excerpt + '\n\n' +
                      'نکته کلیدی: قبل از هر تصمیم، سناریو و ریسک را مکتوب کنید.\n\n' +
                      cta + '\n\n' + risk_notice)
-    whatsapp_text = ('سلام؛ یک نکته کوتاه و کاربردی درباره «' + title + '»:\n\n' +
+    whatsapp_text = (_lead('whatsapp') + 'سلام؛ یک نکته کوتاه و کاربردی درباره «' + title + '»:\n\n' +
                      excerpt[:650] + '\n\n' + 'اگر مفید بود، برای مرور بعدی ذخیره‌اش کنید.\n' +
                      cta + '\n' + risk_notice)
-    tiktok_caption = (hooks[1] + '\n\n' + excerpt[:500] + '\n\n' +
+    tiktok_caption = (_lead('tiktok') + hooks[1] + '\n\n' + excerpt[:500] + '\n\n' +
                       'ادامه توضیح در محتوای کامل.\n' + risk_notice)
-    youtube_description = (title + '\n\n' + excerpt + '\n\n' +
+    youtube_description = (_lead('youtube') + title + '\n\n' + excerpt + '\n\n' +
                            'در این ویدئو، موضوع از نگاه آموزشی و ریسک‌محور بررسی می‌شود.\n\n' +
                            cta + '\n\n' + risk_notice)
-    linkedin_text = ('یادداشت آموزشی\n\n' + title + '\n\n' + excerpt + '\n\n' +
+    linkedin_text = (_lead('linkedin') + 'یادداشت آموزشی\n\n' + title + '\n\n' + excerpt + '\n\n' +
                      'پرسش برای گفت‌وگو: شما این نکته را در ژورنال خود چگونه ثبت می‌کنید؟\n\n' +
                      cta + '\n\n' + risk_notice)
-    x_text = (hooks[2] + '\n\n' + excerpt[:240] + '\n\n' + risk_notice)
+    x_text = (_lead('x') + hooks[2] + '\n\n' + excerpt[:240] + '\n\n' + risk_notice)
     return {
         'schema_version': '1.1',
         'id': source_id(source_link, source_text),

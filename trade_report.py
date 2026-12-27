@@ -24,21 +24,19 @@ SLOGANS = (
     '✨ «سود، پاداشِ انضباط است؛ نه نتیجهٔ هیجان.»',
     '✨ «تریدر حرفه‌ای، ریسک را قبل از سود می‌بیند.»',
 )
-# Brand links lead the caption (visible before the trade block and reused
-# when the admin posts the caption anywhere). Handles only, so the block
-# stays short enough for Telegram's 1024-char photo-caption limit:
-# free channel, Base channel, community, Instagram, YouTube and website.
-# Keep in sync with brand_config.BRAND (same accounts, compact form).
-CHANNELS = ('✈️ @forexin_turkaslanifree | 🎓 @Forexin_Turkaslani_Base\n'
-            '💬 @forexinturkaslanilitcommuniti\n'
-            '📷 @Forexin.turkaslani | ▶️ @Forexin.turkaslani\n'
-            '🌐 mbms-1356.github.io/forexin-site-')
+# IMPORTANT (admin rule, 2026-12-27): NO social links/handles in the
+# trade-report caption. The admin clarified that platform icons/links
+# belong at the start of each OTHER output type (Instagram output starts
+# with the Instagram symbol, YouTube with the YouTube symbol, ...), which
+# is handled in content_package.platforms — never here. This caption is
+# beauty + slogan + levels only, and must stay free of '@' handles and
+# URLs. The self-check below enforces this.
 PRINCIPLES = ('🟡 اصول: LIT و ساختار بازار | نقدینگی و ورود به‌موقع | مدیریت ریسک و انضباط\n'
               'انضباط بر احساس؛ مدیریت ریسک بر طمع')
 # Telegram photo captions allow 1024 chars; keep a safety margin so the
-# caption (plus the short char-count suffix added at delivery) can never
-# be truncated mid-disclaimer.
-CAPTION_MAX_CHARS = 980
+# caption can never be truncated mid-disclaimer. Without any link block
+# the caption is far shorter, so the margin is now generous.
+CAPTION_MAX_CHARS = 900
 
 
 def fmt_price(value):
@@ -210,7 +208,7 @@ def render_caption(trade, symbol='', timeframe='', post_type='live', slogan=0,
     summary_line = f'🟡 {symbol} | {direction} | {timeframe} — {state_word}'
     lines = [
         '✨ FOREXIN.TURKASLANI ✨',
-        CHANNELS,
+        '🟠 نقدینگی، انضباط، ریسک‌مندی 🟠',
         SEP,
         summary_line,
         f'{header} | تحلیل: استراتژی LIT',
@@ -272,6 +270,9 @@ def self_check(trade, caption):
         problems.append('double_asterisk')
     if not any(slogan in caption for slogan in SLOGANS):
         problems.append('missing_slogan')
+    # Admin rule: no social links/handles anywhere in this caption.
+    if '@' in caption or 'http' in caption.lower() or '.com' in caption.lower():
+        problems.append('social_link_in_caption')
     if DISCLAIMER not in caption:
         problems.append('missing_disclaimer')
     return problems

@@ -40,8 +40,10 @@ class ChartOnlyPricingTests(unittest.TestCase):
         self.assertIn('• 🟥 حد ضرر: 50,819.830', result['caption'])
         self.assertIn('• 🔵 هدف: 46,546.160', result['caption'])
         self.assertIn('• 🎯 ریسک به ریوارد: 1:6.94', result['caption'])
-        # New caption layout: brand links lead, length stays in budget.
-        self.assertIn('@forexin_turkaslanifree', result['caption'])
+        # Admin rule: NO social links/handles in the trade-report caption
+        # (platform symbols belong to the other outputs only); length safe.
+        self.assertNotIn('@', result['caption'])
+        self.assertNotIn('http', result['caption'].lower())
         self.assertLessEqual(result['char_count'], tr.CAPTION_MAX_CHARS)
 
 
