@@ -15,18 +15,30 @@ import time
 
 DISCLAIMER = ('⚠️ سلب مسئولیت: این محتوا آموزشی است و توصیه مالی نیست. '
               'معاملات فارکس ریسک دارند و ممکن است موجب از دست رفتن سرمایه شوند.')
-SEP = '━' * 20
-GOLD_LINE = '🟠' + '═' * 30 + '🟠'
+SEP = '━' * 12
+GOLD_LINE = '🟠' + '═' * 16 + '🟠'
 SLOGANS = (
     '✨ «انضباط در مدیریت، تفاوتِ تریدر و قمارباز است.»',
-    '✨ «شما نظم را رعایت کنید، من بازار را رمزگشایی می‌کنم.»',
+    '✨ «نظم شما، رمزگشایی من از بازار.»',
+    '✨ «بازار به صبورها پاداش می‌دهد؛ به عجول‌ها، درس.»',
+    '✨ «سود، پاداشِ انضباط است؛ نه نتیجهٔ هیجان.»',
+    '✨ «تریدر حرفه‌ای، ریسک را قبل از سود می‌بیند.»',
 )
-CHANNELS = ('🆓 کانال رایگان:\n🐦 @forexin_turkaslanifree\n📱 @Forexin_Turkaslani_Base')
-PRINCIPLES = ('🟡 اصول معاملاتی\n' + SEP + '\n'
-              '🟡 تحلیل LIT و ساختار بازار\n'
-              '🟠 نقدینگی و ورود به‌موقع\n'
-              '⬛ مدیریت ریسک و انضباط\n\n'
-              'انضباط بر احساس\nمدیریت ریسک بر طمع\n' + SEP)
+# Brand links lead the caption (visible before the trade block and reused
+# when the admin posts the caption anywhere). Handles only, so the block
+# stays short enough for Telegram's 1024-char photo-caption limit:
+# free channel, Base channel, community, Instagram, YouTube and website.
+# Keep in sync with brand_config.BRAND (same accounts, compact form).
+CHANNELS = ('✈️ @forexin_turkaslanifree | 🎓 @Forexin_Turkaslani_Base\n'
+            '💬 @forexinturkaslanilitcommuniti\n'
+            '📷 @Forexin.turkaslani | ▶️ @Forexin.turkaslani\n'
+            '🌐 mbms-1356.github.io/forexin-site-')
+PRINCIPLES = ('🟡 اصول: LIT و ساختار بازار | نقدینگی و ورود به‌موقع | مدیریت ریسک و انضباط\n'
+              'انضباط بر احساس؛ مدیریت ریسک بر طمع')
+# Telegram photo captions allow 1024 chars; keep a safety margin so the
+# caption (plus the short char-count suffix added at delivery) can never
+# be truncated mid-disclaimer.
+CAPTION_MAX_CHARS = 980
 
 
 def fmt_price(value):
@@ -181,7 +193,12 @@ def render_caption(trade, symbol='', timeframe='', post_type='live', slogan=0,
     timeframe = timeframe or trade.get('timeframe') or '5m'
     direction = trade.get('direction') or 'SELL'
     dir_row = ('🔴 فروش' if direction == 'SELL' else '🟢 خرید') + f' | {symbol} | {timeframe}'
-    header = '📊 به‌روزرسانی معامله' if post_type == 'update' else '📊 گزارش معامله'
+    if post_type == 'update':
+        header = '📊 به‌روزرسانی معامله'
+    elif post_type == 'final':
+        header = '🏁 نتیجه نهایی معامله'
+    else:
+        header = '📊 گزارش معامله'
     # First line of the channel format: one-line trade summary (the admin's
     # own sample starts every caption with it).
     if post_type == 'final':
@@ -192,18 +209,18 @@ def render_caption(trade, symbol='', timeframe='', post_type='live', slogan=0,
         state_word = 'معامله باز'
     summary_line = f'🟡 {symbol} | {direction} | {timeframe} — {state_word}'
     lines = [
-        summary_line, '',
-        'FOREXIN.TURKASLANI ✨',
+        '✨ FOREXIN.TURKASLANI ✨',
+        CHANNELS,
         SEP,
-        header,
-        '• تحلیل: استراتژی LIT',
+        summary_line,
+        f'{header} | تحلیل: استراتژی LIT',
         SEP, '',
         dir_row,
         SEP,
         f'• {entry_dot} ورود: {fmt_price(trade["entry"])}',
         f'• {sl_dot} حد ضرر: {fmt_price(trade["sl"])}',
         f'• {tp_dot} هدف: {fmt_price(trade["tp"])}',
-        f'• ریسک به ریوارد: 1:{trade["rr"]:.2f}',
+        f'• 🎯 ریسک به ریوارد: 1:{trade["rr"]:.2f}',
     ]
     if post_type != 'final' and trade.get('live') is not None:
         lines.append(f'• {live_dot} قیمت فعلی: {fmt_price(trade["live"])}')
@@ -221,19 +238,18 @@ def render_caption(trade, symbol='', timeframe='', post_type='live', slogan=0,
         result_pts = trade.get('result_points')
         if result_pts is not None:
             lines.append(f'• نتیجه: {fmt_signed(result_pts)} | RR = 1:{trade["rr"]:.2f}')
-    lines += ['• ریسک برنامه‌ریزی‌شده: ۱٪', SEP, '']
+    lines += ['• 🛡️ ریسک برنامه‌ریزی‌شده: ۱٪', SEP]
     if post_type == 'live':
         lines += ['⏳ معامله در جریان است', SEP]
     elif post_type == 'update':
-        lines += ['• آپدیت سیگنال — معامله در جریان است', SEP]
+        lines += ['⏳ معامله همچنان در جریان است', SEP]
     else:
         outcome = trade.get('outcome_text') or '🟠 «خروج دستی؛ مدیریت ریسک طبق برنامه»'
         lines += [outcome, SEP]
-    lines += [PRINCIPLES, '',
+    lines += [PRINCIPLES,
               SLOGANS[slogan] if 0 <= slogan < len(SLOGANS) else SLOGANS[0],
-              SEP, GOLD_LINE,
-              '⬛ FOREXIN.TURKASLANI — 🟡 نقدینگی، انضباط، ریسک‌مندی', '',
-              CHANNELS, '',
+              GOLD_LINE,
+              '⬛ FOREXIN.TURKASLANI — 🟡 نقدینگی، انضباط، ریسک‌مندی',
               f'#FOREX #LIT #LIQUIDITY #{symbol}',
               '',
               DISCLAIMER]
@@ -250,11 +266,11 @@ def self_check(trade, caption):
         problems.append('direction_geometry')
     if trade.get('rr', 0) < 1.0:
         problems.append('rr_below_1')
-    if len(caption) > 1024:
+    if len(caption) > CAPTION_MAX_CHARS:
         problems.append('caption_too_long')
     if '**' in caption:
         problems.append('double_asterisk')
-    if SLOGANS[0] not in caption and SLOGANS[1] not in caption:
+    if not any(slogan in caption for slogan in SLOGANS):
         problems.append('missing_slogan')
     if DISCLAIMER not in caption:
         problems.append('missing_disclaimer')

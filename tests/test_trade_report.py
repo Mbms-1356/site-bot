@@ -4,8 +4,9 @@ Logic only: no Telegram/GitHub/vision calls. Invariants from the master prompt:
 - admin corrections always win over the vision reading;
 - arithmetic is exact (worked XAUUSD example: RR 1:8.99, +0.50R);
 - geometry decides direction; mismatches ask instead of inventing;
-- caption format: 3-decimal prices, signed 2-decimal values, one slogan,
-  single-asterisk brand bold, full disclaimer, < 1024 chars;
+- caption format: brand links first (Telegram/Instagram/YouTube/web),
+  3-decimal prices, signed 2-decimal values, one slogan, full disclaimer,
+  and <= CAPTION_MAX_CHARS (safety margin under Telegram's 1024 cap);
 - nothing publishes: build_report is pure.
 """
 import unittest
@@ -68,8 +69,8 @@ class TradeReportBtcExampleTests(unittest.TestCase):
         self.assertAlmostEqual(trade['open_pl_points'], 985.64, places=2)
         self.assertAlmostEqual(trade['open_pl_r'], 1.83, places=2)
         self.assertIn('🔴 فروش | BTCUSDT | 5m', result['caption'])
-        self.assertIn('• ریسک به ریوارد: 1:6.92', result['caption'])
-        self.assertLessEqual(result['char_count'], 1024)
+        self.assertIn('• 🎯 ریسک به ریوارد: 1:6.92', result['caption'])
+        self.assertLessEqual(result['char_count'], tr.CAPTION_MAX_CHARS)
 
 
 class TradeReportChartLogoTests(unittest.TestCase):
@@ -138,21 +139,29 @@ class TradeReportCaptionTests(unittest.TestCase):
 
     def test_caption_format_rules(self):
         c = self.caption
-        # Admin's own sample format: one-line summary first, brand without
-        # asterisks in the header block (the bottom tag keeps its bold).
-        self.assertTrue(c.startswith('🟡 XAUUSD | SELL | 5m — معامله باز'), c[:60])
-        self.assertIn('FOREXIN.TURKASLANI ✨', c)
+        # Brand block leads the caption: name + Telegram/Instagram/YouTube/
+        # website links first, so they survive wherever the caption is posted.
+        self.assertTrue(c.startswith('✨ FOREXIN.TURKASLANI ✨'), c[:60])
+        self.assertIn('✈️ @forexin_turkaslanifree', c)
+        self.assertIn('🎓 @Forexin_Turkaslani_Base', c)
+        self.assertIn('💬 @forexinturkaslanilitcommuniti', c)
+        self.assertIn('📷 @Forexin.turkaslani', c)
+        self.assertIn('▶️ @Forexin.turkaslani', c)
+        self.assertIn('🌐 mbms-1356.github.io/forexin-site-', c)
+        self.assertLess(c.index('@forexin_turkaslanifree'), c.index('🟡 XAUUSD'))
+        self.assertIn('🟡 XAUUSD | SELL | 5m — معامله باز', c)
         self.assertIn('⬛ FOREXIN.TURKASLANI — 🟡 نقدینگی، انضباط، ریسک‌مندی', c)
         self.assertNotIn('**', c)
         self.assertIn('🔴 فروش | XAUUSD | 5m', c)
         self.assertIn('• 🔵 ورود: 3,657.901', c)
         self.assertIn('• 🟥 حد ضرر: 3,666.091', c)
         self.assertIn('• 🔵 هدف: 3,584.258', c)
-        self.assertIn('ریسک به ریوارد: 1:8.99', c)
+        self.assertIn('🎯 ریسک به ریوارد: 1:8.99', c)
         self.assertIn('• 🟡 قیمت فعلی: 3,653.840', c)
         self.assertIn('• سود باز: +4.06 پوینت (+0.50R)', c)
         self.assertIn('⏳ معامله در جریان است', c)
-        self.assertLessEqual(len(c), 1024)
+        self.assertLessEqual(len(c), tr.CAPTION_MAX_CHARS)
+        self.assertLessEqual(tr.CAPTION_MAX_CHARS, 980)
         self.assertEqual(c.count('✨ «'), 1)
         self.assertTrue(c.rstrip().endswith(tr.DISCLAIMER))
         self.assertNotIn('`', c)
@@ -178,6 +187,14 @@ class TradeReportCaptionTests(unittest.TestCase):
         self.assertEqual(tr.self_check(trade, self.caption), [])
         self.assertIn('double_asterisk', tr.self_check(trade, '**x**'))
         self.assertIn('missing_disclaimer', tr.self_check(trade, 'x'))
+        self.assertIn('caption_too_long', tr.self_check(trade, 'x' * (tr.CAPTION_MAX_CHARS + 1)))
+
+    def test_new_slogans_pass_self_check(self):
+        for idx in range(len(tr.SLOGANS)):
+            result = tr.build_report(VISION, CAPTION_FIX, post_type='live', slogan=idx)
+            self.assertEqual(result['status'], 'caption', result)
+            self.assertIn(tr.SLOGANS[idx], result['caption'])
+            self.assertLessEqual(result['char_count'], tr.CAPTION_MAX_CHARS)
 
 
 class TradeReportButtonTests(unittest.TestCase):

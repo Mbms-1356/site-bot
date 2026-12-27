@@ -39,7 +39,10 @@ class ChartOnlyPricingTests(unittest.TestCase):
         self.assertIn('• 🔵 ورود: 50,281.500', result['caption'])
         self.assertIn('• 🟥 حد ضرر: 50,819.830', result['caption'])
         self.assertIn('• 🔵 هدف: 46,546.160', result['caption'])
-        self.assertIn('• ریسک به ریوارد: 1:6.94', result['caption'])
+        self.assertIn('• 🎯 ریسک به ریوارد: 1:6.94', result['caption'])
+        # New caption layout: brand links lead, length stays in budget.
+        self.assertIn('@forexin_turkaslanifree', result['caption'])
+        self.assertLessEqual(result['char_count'], tr.CAPTION_MAX_CHARS)
 
 
 if __name__ == '__main__':

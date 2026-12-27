@@ -328,8 +328,11 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
                 # Caption-only delivery: the branded chart goes out WITH
                 # the signal caption attached (no separate text message, no
                 # content generation). Telegram caps photo captions at
-                # 1024 chars; the caption self-check already enforces it.
-                _photo_caption = _result['caption'] + f"\n\n≈{_result.get('char_count', 0)} کاراکتر"
+                # 1024 chars; trade_report keeps every caption at or below
+                # its CAPTION_MAX_CHARS safety limit (980), so nothing is
+                # ever truncated. No suffix is appended: the full budget
+                # belongs to the caption itself (links/slogans included).
+                _photo_caption = _result['caption']
                 if tg_upload:
                     tg_upload('sendPhoto', 'photo', package.get('slug', 'trade-report') + '.jpg',
                               _chart_out, chat_id, _photo_caption, menu)
