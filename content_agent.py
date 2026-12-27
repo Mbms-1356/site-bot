@@ -1794,6 +1794,36 @@ def process_once(updates_override=None):
                 else:
                     safe = sum(1 for x in records if x.get('safe_for_assistant'))
                     tg_send(chat_id, f'🧠 نمایه دانش چت‌بات\n\nکل مدخل‌ها: {len(records)}\nمجاز برای پاسخ‌گویی: {safe}\n\nچت‌بات فقط از محتوای تأییدشده یا منتشرشده استفاده می‌کند و منابع نامعتبر را قطعی بیان نمی‌کند.', CONTROL_MENU)
+            elif data in ('channel-reread', 'archive-ideas'):
+                # Whole-channel reread of admin-approved lessons only.
+                # Reads the durable archive + knowledge indexes (written when
+                # the admin approved/published a package) and turns them into
+                # coverage/gap reports and fresh idea briefs. Private review
+                # only: nothing is published anywhere.
+                def _load_records(p):
+                    try:
+                        value = json.loads(gh_text(p, SITE_REPO) or '[]')
+                    except Exception:
+                        return []
+                    return value if isinstance(value, list) else []
+                archive_records = _load_records('content-control/archive/index.json')
+                knowledge_records = _load_records('content-control/knowledge/index.json')
+                if data == 'channel-reread':
+                    report = summarize_archive(archive_records, knowledge_records)
+                    put_json('content-control/channel-reread.json', report, 'Update channel archive reread report', DRAFT_REPO)
+                    gap_lines = '\n'.join(f"• {g['label']}: {'خالی' if g['status'] == 'missing' else 'کم'} ({g['lessons']} درس)" for g in report['gaps']) or '• شکاف مهمی نیست'
+                    tg_send(chat_id, f"📖 بازخوانی آرشیو کانال Base\n\nکل آموزش‌های تأییدشده خوانده‌شده: {report['total_lessons']}\nآرشیو: {report['archive_records']} | دانش چت‌بات: {report['knowledge_records']}\n\nشکاف‌های آموزشی:\n{gap_lines}\n\nکلیدواژه‌های پرتکرار: {', '.join(report['top_keywords'][:8]) or '—'}\n\n🔒 فقط آموزش‌های تأییدشده/منتشرشده خوانده شدند؛ این گزارش فقط برای بررسی شماست و چیزی منتشر نمی‌شود.", OPERATIONS_MENU)
+                else:
+                    result = build_archive_ideas(archive_records, knowledge_records)
+                    put_json('content-control/archive-ideas.json', result, 'Update archive-derived content ideas', DRAFT_REPO)
+                    lines = ['💡 ایده‌های تازه از آموزش‌های آرشیو کانال:']
+                    for i, idea in enumerate(result['ideas'][:8], 1):
+                        lines.append(f"{i}. [{idea['format']}] {idea['title']}\n   قلاب: {idea['hook']}")
+                    if not result['ideas']:
+                        lines.append('هنوز آموزش تأییدشده‌ای در آرشیو نیست؛ اول یک بسته را بررسی و تأیید کنید.')
+                    lines.append(f"\nکل آموزش‌های خوانده‌شده: {result['summary']['total_lessons']}")
+                    lines.append('\n🔒 ایده‌ها فقط از آرشیو تأییدشده خودتان ساخته شدند؛ تولید و انتشار نهایی با بررسی و تصمیم شماست.')
+                    tg_send(chat_id, '\n'.join(lines), OPERATIONS_MENU)
             elif data == 'question-insights':
                 try:
                     unanswered = json.loads(gh_text('content-control/unanswered-questions.json', SITE_REPO) or '[]')
@@ -1915,3 +1945,4 @@ def main():
 
 
 if __name__ == '__main__': main()
+from channel_archive import build_ideas as build_archive_ideas, summarize_archive, competitor_gap_ideas
