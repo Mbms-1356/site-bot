@@ -24,7 +24,12 @@ jobs:
           ref: main
           fetch-depth: 1
       - name: Install test dependencies
-        run: python3 -m pip install requests exchange_calendars==4.13.4 Pillow pypdf
+        run: |
+          python3 -m pip install requests exchange_calendars==4.13.4 Pillow pypdf
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update -y >/dev/null 2>&1
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ffmpeg >/dev/null 2>&1
+          fi
       - name: Compile Python modules
         run: python3 -m py_compile bot.py bot2.py invite_policy.py content_control.py health_check.py content_agent.py quality_gate.py reel_renderer.py session_publisher.py content_panel.py private_intake.py trade_report.py cover_generator.py channel_archive.py
       - name: Run bot and site contract tests
