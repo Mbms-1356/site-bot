@@ -10,6 +10,7 @@ Logic only: no Telegram/GitHub/vision calls. Invariants from the master prompt:
 """
 import unittest
 
+import brand_logo
 import content_panel
 import trade_report as tr
 
@@ -17,6 +18,72 @@ import trade_report as tr
 VISION = {'symbol': 'XAUUSD', 'timeframe': '5m', 'entry': 3654.135,
           'sl': 3657.874, 'tp': 3584.258, 'live': 3653.840}
 CAPTION_FIX = 'ورود: 3,657.901 حد ضرر: 3,666.091 هدف: 3,584.258'
+
+
+class TradeReportPostTypeTests(unittest.TestCase):
+    def test_detect_post_type_from_caption_words(self):
+        self.assertEqual(tr.detect_post_type(''), 'live')
+        self.assertEqual(tr.detect_post_type('آپدیت سیگنال، هنوز در جریان است'), 'update')
+        self.assertEqual(tr.detect_post_type('به‌روزرسانی معامله'), 'update')
+        self.assertEqual(tr.detect_post_type('تی‌پی خورد'), 'final')
+        self.assertEqual(tr.detect_post_type('حد ضرر خورد'), 'final')
+        self.assertEqual(tr.detect_post_type('نتیجه نهایی'), 'final')
+
+    def test_update_caption_has_progress_and_no_open_pl(self):
+        result = tr.build_report(VISION, 'آپدیت سیگنال ' + CAPTION_FIX, post_type='update')
+        self.assertEqual(result['status'], 'caption', result)
+        self.assertIn('به‌روزرسانی معامله', result['caption'])
+        self.assertNotIn('سود باز:', result['caption'])
+        self.assertIn('پیشرفت به هدف:', result['caption'])
+
+    def test_final_tp_caption_closes_at_tp(self):
+        result = tr.build_report(VISION, 'تی‌پی خورد ' + CAPTION_FIX, post_type='final')
+        self.assertEqual(result['status'], 'caption', result)
+        self.assertIn('تارگت با موفقیت فعال شد', result['caption'])
+        self.assertIn('• بسته شد: 3,584.258', result['caption'])
+        self.assertIn('• نتیجه: +73.64 پوینت | RR = 1:8.99', result['caption'])
+        self.assertNotIn('معامله در جریان است', result['caption'])
+
+    def test_final_sl_caption_closes_at_sl(self):
+        result = tr.build_report(VISION, 'حد ضرر خورد ' + CAPTION_FIX, post_type='final')
+        self.assertEqual(result['status'], 'caption', result)
+        self.assertIn('حد ضرر فعال شد', result['caption'])
+        self.assertIn('• بسته شد: 3,666.091', result['caption'])
+        self.assertIn('• نتیجه: −8.19 پوینت | RR = 1:8.99', result['caption'])
+
+
+class TradeReportBtcExampleTests(unittest.TestCase):
+    """The user's BTCUSDT screenshot: same-colour lines, labels decide."""
+
+    def test_btc_sell_example_exact(self):
+        vision = {'symbol': 'BTCUSDT', 'timeframe': '5m', 'entry': 50281.50,
+                  'sl': 50819.83, 'tp': 46557.15, 'live': 49295.86}
+        result = tr.build_report(vision, '', post_type='live')
+        self.assertEqual(result['status'], 'caption', result)
+        trade = result['trade']
+        self.assertEqual(trade['direction'], 'SELL')
+        self.assertAlmostEqual(trade['risk_points'], 538.33, places=2)
+        self.assertAlmostEqual(trade['reward_points'], 3724.35, places=2)
+        self.assertAlmostEqual(trade['rr'], 6.92, places=2)
+        self.assertAlmostEqual(trade['open_pl_points'], 985.64, places=2)
+        self.assertAlmostEqual(trade['open_pl_r'], 1.83, places=2)
+        self.assertIn('🔴 فروش | BTCUSDT | 5m', result['caption'])
+        self.assertIn('• ریسک به ریوارد: 1:6.92', result['caption'])
+        self.assertLessEqual(result['char_count'], 1024)
+
+
+class TradeReportChartLogoTests(unittest.TestCase):
+    def test_branded_chart_bytes_adds_circular_logo_once(self):
+        import io
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new('RGB', (1600, 900), (10, 10, 12)).save(buf, format='JPEG', quality=85)
+        branded = brand_logo.branded_chart_bytes(buf.getvalue())
+        self.assertNotEqual(branded, buf.getvalue())
+        img = Image.open(io.BytesIO(branded)).convert('RGB')
+        self.assertTrue(brand_logo.has_brand_logo(img))
+        # Second pass is a no-op: the chart already carries the logo.
+        self.assertEqual(brand_logo.branded_chart_bytes(branded), branded)
 
 
 class TradeReportMathTests(unittest.TestCase):

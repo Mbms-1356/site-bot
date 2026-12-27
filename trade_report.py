@@ -194,7 +194,7 @@ def render_caption(trade, symbol='', timeframe='', post_type='live', slogan=0,
         f'• {tp_dot} هدف: {fmt_price(trade["tp"])}',
         f'• ریسک به ریوارد: 1:{trade["rr"]:.2f}',
     ]
-    if trade.get('live') is not None:
+    if post_type != 'final' and trade.get('live') is not None:
         lines.append(f'• {live_dot} قیمت فعلی: {fmt_price(trade["live"])}')
     if post_type == 'live' and trade.get('open_pl_points') is not None:
         lines.append(f'• سود باز: {fmt_signed(trade["open_pl_points"])} ({fmt_signed(trade["open_pl_r"], "R")})')
@@ -214,9 +214,7 @@ def render_caption(trade, symbol='', timeframe='', post_type='live', slogan=0,
     if post_type == 'live':
         lines += ['⏳ معامله در جریان است', SEP]
     elif post_type == 'update':
-        lines += ['• بسته شد در پایان سشن',
-                  'بازار جمعه به دلیل تعطیلی بسته شد؛ پس از بازگشایی، قیمت همچنان در جهت پیش‌بینی‌شده حرکت کرد',
-                  'تحلیل تأیید شد — قیمت طبق پیش‌بینی حرکت کرد', SEP]
+        lines += ['• آپدیت سیگنال — معامله در جریان است', SEP]
     else:
         outcome = trade.get('outcome_text') or '🟠 «خروج دستی؛ مدیریت ریسک طبق برنامه»'
         lines += [outcome, SEP]
@@ -254,6 +252,63 @@ def self_check(trade, caption):
 
 def is_trade_report_caption(text):
     return 'گزارش معامله' in (text or '') or 'به‌روزرسانی معامله' in (text or '')
+
+
+def detect_post_type(caption_text='', vision_payload=None):
+    """Classify live | update | final from the admin caption / vision notes.
+
+    The admin sometimes resends the chart as an update (still open, or the
+    market closed and price continued) or as the final result (TP/SL hit).
+    Keywords in the photo caption win; otherwise stay 'live'. Never claim
+    TP/SL was hit without the admin's words or a close_price reading.
+    """
+    text = (caption_text or '') + ' ' + str((vision_payload or {}).get('notes') or '')
+    lowered = text.lower()
+    if any(w in text for w in ('آپدیت', 'به‌روزرسانی', 'بروزرسانی', 'update')) or 'update' in lowered:
+        return 'update'
+    if any(w in text for w in ('تی‌پی خورد', 'تی پی خورد', 'تارگت خورد', 'هدف خورد',
+                                'حد ضرر خورد', 'استاپ خورد', 'خارج شد', 'بسته شد',
+                                'tp hit', 'sl hit', 'take profit', 'stop loss hit',
+                                'نتیجه', 'نهایی', 'فاینال', 'final')) or 'final' in lowered:
+        return 'final'
+    return 'live'
+
+
+def _final_outcome(levels, caption_text=''):
+    """Outcome block + close/result fields for a final post (master prompt §8C)."""
+    text = (caption_text or '')
+    entry, sl, tp = levels.get('entry'), levels.get('sl'), levels.get('tp')
+    close = levels.get('close_price')
+    direction = infer_direction(entry, sl, tp)
+    if close is None and direction and tp is not None and sl is not None:
+        live = levels.get('live')
+        if live is not None:
+            if direction == 'SELL':
+                if live <= tp:
+                    close = tp
+                elif live >= sl:
+                    close = sl
+            else:
+                if live >= tp:
+                    close = tp
+                elif live <= sl:
+                    close = sl
+    if any(w in text for w in ('تی‌پی خورد', 'تارگت خورد', 'هدف خورد', 'tp hit', 'take profit')):
+        outcome = '🟢 «تارگت با موفقیت فعال شد»'
+        close = tp if close is None else close
+    elif any(w in text for w in ('حد ضرر خورد', 'استاپ خورد', 'sl hit', 'stop loss hit')):
+        outcome = '🔴 «حد ضرر فعال شد؛ معامله طبق برنامه بسته شد.»'
+        close = sl if close is None else close
+    elif any(w in text for w in ('سر به سر', 'سربه‌سر', 'break even')):
+        outcome = '🟡 «حفظ سرمایه و مدیریت موقعیت در اولویت»'
+    elif any(w in text for w in ('بخشی', 'partial')):
+        outcome = '🔵 «بخشی از موقعیت با سود بسته شد»'
+    else:
+        outcome = '🟠 «خروج دستی؛ مدیریت ریسک طبق برنامه»'
+    result_points = None
+    if close is not None and entry is not None and direction:
+        result_points = (close - entry) if direction == 'BUY' else (entry - close)
+    return close, result_points, outcome
 
 
 def build_report(vision_payload, caption_text='', post_type='live', slogan=0,
@@ -294,6 +349,13 @@ def build_report(vision_payload, caption_text='', post_type='live', slogan=0,
         return {**base, 'status': 'ask', 'trade': trade, 'caption': '', 'problems': [trade['error']],
                 'admin_message': '\n'.join(lines)}
     trade.update({'symbol': levels.get('symbol'), 'timeframe': levels.get('timeframe')})
+    if post_type == 'final':
+        _close, _result_pts, _outcome = _final_outcome(levels, caption_text or '')
+        if _close is not None:
+            trade['close_price'] = _close
+        if _result_pts is not None:
+            trade['result_points'] = _result_pts
+        trade['outcome_text'] = _outcome
     dots = dots or {}
     caption = render_caption(trade, post_type=post_type, slogan=slogan,
                              entry_dot=dots.get('entry', '🔵'), sl_dot=dots.get('sl', '🟥'),
@@ -317,4 +379,8 @@ VISION_PROMPT = (
     'سطوح شبکه، High/Low سشن و برچسب سفید/Ask را نادیده بگیر. جعبه ابزار پوزیشن (Stop/Open/Target و Risk/reward) فقط برای بررسی متقابل است و '
     'هرگز به‌عنوان سطح معامله استفاده نمی‌شود. قیمت فعلی = برچسب محوری که هم‌رنگ آخرین کندل است (سبز/زرد). '
     'اگر سطحی خوانا نیست null بگذار و در notes بنویس؛ عدد را حدس نزن. رنگ ایموجی هر سطح = رنگ خط و برچسب محور همان سطح؛ اگر نامشخص است رشته خالی بگذار.'
+    'مهم: ممکن است هر سه خط (ورود/استاپ/هدف) هم‌رنگ باشند؛ در این صورت فقط جای خط نسبت به برچسب متنی روی نمودار ملاک است، نه رنگ. '
+    'برچسب محور هر سطح دقیقاً هم‌رنگ همان خط است و روی امتداد همان خط نشسته؛ مقدار سطح را از همان برچسب هم‌رنگ بخوان. '
+    'جعبه ابزار پوزیشن (Stop: x، Target: y، Risk/reward ratio) را فقط برای کنترل متقابل گزارش کن و هرگز به‌جای سطح خطوط استفاده نکن. '
+    'نماد از سربرگ نمودار و واترمارک پس‌زمینه خوانده می‌شود (مثل BTCUSDT یا XAUUSD).'
 )

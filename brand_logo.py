@@ -42,10 +42,10 @@ def has_brand_logo(img, threshold=22.0):
     """True when the official circular logo is already composited on img.
 
     Compares the opaque logo pixels against both top corners at the sizes
-    used by covers (0.17) and reels (0.22). Pure Pillow, best-effort: any
-    failure returns False so normal overlay behaviour is preserved. This
-    prevents a second logo on images that already carry the brand mark
-    (for example a generated cover reused as reel input).
+    used by charts (0.12), covers (0.17) and reels (0.22). Pure Pillow,
+    best-effort: any failure returns False so normal overlay behaviour is
+    preserved. This prevents a second logo on images that already carry
+    the brand mark (for example a generated cover reused as reel input).
     """
     if img is None or not logo_available():
         return False
@@ -54,7 +54,7 @@ def has_brand_logo(img, threshold=22.0):
         base = img.convert('RGB')
         w, h = base.size
         margin = max(10, int(w * 0.035))
-        for fraction in (0.14, 0.17, 0.20, 0.22, 0.26):
+        for fraction in (0.12, 0.14, 0.17, 0.20, 0.22, 0.26):
             size = max(48, int(w * fraction))
             if size >= w or size >= h:
                 continue
@@ -168,3 +168,16 @@ def branded_cover_bytes(jpeg_bytes):
 def branded_reel_image_bytes(image_bytes):
     """Logo placement for portrait reel sources: top-right (away from captions)."""
     return overlay_on_image(image_bytes, corner='top-right', fraction=0.22)
+
+
+def branded_chart_bytes(image_bytes):
+    """Logo placement for TradingView chart screenshots (trade reports).
+
+    Master-prompt rule: one edited image with the circular logo as a small
+    badge (~12% of chart width) in the corner with the least content, never
+    covering the right price axis or the candles. For wide screenshots the
+    top-left corner is the safe spot (the axis lives on the right). Falls
+    back to the original bytes on any failure, and is a no-op when the
+    chart already carries the brand logo.
+    """
+    return overlay_on_image(image_bytes, corner='top-left', fraction=0.12)

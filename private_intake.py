@@ -260,6 +260,7 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
         visual_analysis = analyze_image(data, _vision_name) if analyze_image else ''
         if _trade_mode:
             from trade_report import build_report as _build_trade_report
+            from trade_report import detect_post_type as _detect_post_type
             _payload = {}
             if visual_analysis:
                 try:
@@ -269,7 +270,10 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
                         _payload = json.loads(visual_analysis[_start:_end + 1])
                 except Exception:
                     _payload = {}
-            _result = _build_trade_report(_payload, _caption_now, post_type='live')
+            # The same button serves live signals, still-open updates and
+            # final results (TP/SL hit): the admin's caption words decide.
+            _post_type = _detect_post_type(_caption_now, _payload)
+            _result = _build_trade_report(_payload, _caption_now, post_type=_post_type)
             if isinstance(state, dict):
                 state.pop('mode', None)
             if _result.get('status') == 'caption':
@@ -295,6 +299,20 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
                     'char_count': _result.get('char_count'),
                     'log_record': _log,
                 }
+                # Master prompt §9: deliver ONE edited chart — the circular
+                # logo badged onto the chart itself (top-left, clear of the
+                # right price axis). No-op if the chart already carries it.
+                _chart_out = data
+                try:
+                    from brand_logo import branded_chart_bytes as _branded_chart
+                    _chart_out = _branded_chart(data) or data
+                except Exception:
+                    _chart_out = data
+                if _chart_out is not data and put_binary:
+                    _branded_path = _store_preview(
+                        put_binary, package['id'], 'trade-chart-branded', _chart_out, '.jpg')
+                    if _branded_path:
+                        package['trade_report']['branded_chart_path'] = _branded_path
                 if media_path:
                     package['source']['media_path'] = media_path
                     package['source']['preview_path'] = media_path
@@ -304,8 +322,8 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
                              lambda path, value, message: put_json(path, value, message))
                 if tg_upload:
                     tg_upload('sendPhoto', 'photo', package.get('slug', 'trade-report') + '.jpg',
-                              data, chat_id,
-                              '📊 نمودار ورودی — هنوز منتشر نشده است', menu)
+                              _chart_out, chat_id,
+                              '📊 نمودار با لوگوی دایره‌ای — هنوز منتشر نشده است', menu)
                 tg_send(chat_id, _result['caption'] + f"\n\n≈{_result.get('char_count', 0)} کاراکتر", menu)
                 tg_send(chat_id, f"✅ کپشن گزارش معامله برای بازبینی شما ساخته شد (هنوز منتشر نشده).\n📊 ریسک به ریوارد: 1:{_result['trade']['rr']:.2f} | اصلاحات کپشن شما اعمال شد: {', '.join(_result.get('corrections_applied') or []) or '—'}\n\n{_result_links(package)}", menu)
                 return True
