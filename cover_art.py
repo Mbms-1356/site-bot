@@ -64,28 +64,28 @@ def _clean(text):
 TOPICS = [
     # (scene, badge, keywords, palette(top, bottom, accent, accent2))
     ('risk', 'مدیریت ریسک', ('ریسک', 'حد ضرر', 'ابطال', 'حجم معامله', 'سرمایه', 'استاپ'),
-     ((10, 26, 24), (6, 46, 36), (46, 204, 140), GOLD)),
+     ((12, 10, 6), (24, 18, 8), (46, 204, 140), GOLD)),
     ('journal', 'ژورنال معاملاتی', ('ژورنال', 'ثبت', 'دفترچه', 'یادداشت', 'مرور'),
-     ((26, 20, 8), (44, 34, 12), GOLD, (255, 213, 128))),
+     ((16, 12, 6), (34, 24, 10), GOLD, (255, 213, 128))),
     ('session', 'سشن‌های بازار', ('سشن', 'لندن', 'نیویورک', 'فرانکفورت', 'توکیو', 'بازار باز', 'کلوز'),
-     ((8, 22, 44), (10, 48, 74), (86, 180, 255), GOLD)),
+     ((6, 10, 22), (14, 14, 10), (86, 180, 255), GOLD)),
     ('news', 'تقویم اقتصادی', ('خبر', 'تقویم', 'تورم', 'نرخ بهره', 'بانک مرکزی', 'داده'),
-     ((40, 16, 28), (66, 22, 40), (255, 122, 140), GOLD)),
+     ((20, 8, 16), (30, 14, 10), (255, 122, 140), GOLD)),
     ('scenario', 'سناریو و برنامه', ('سناریو', 'برنامه', 'استراتژی', 'پلن', 'جایگزین'),
-     ((22, 18, 48), (38, 28, 74), (167, 139, 250), GOLD)),
+     ((14, 10, 24), (22, 16, 10), (167, 139, 250), GOLD)),
     ('psychology', 'روان‌شناسی معامله‌گر', ('روان', 'احساس', 'ترس', 'طمع', 'فومو', 'صبر', 'انضباط', 'ذهن'),
-     ((34, 20, 10), (64, 36, 14), (255, 171, 64), GOLD)),
+     ((18, 12, 6), (40, 26, 10), (255, 171, 64), GOLD)),
     # Badge stays pure Persian: Latin letters render as boxes in the display font.
     ('lit', 'آموزش نقدینگی', ('lit', 'لیکوییدیتی', 'نقدینگی', 'اوردر بلاک', 'ایمبالانس', 'سویپ'),
-     ((8, 30, 34), (10, 58, 58), (45, 212, 191), GOLD)),
+     ((6, 22, 24), (16, 20, 12), (45, 212, 191), GOLD)),
     ('chart', 'تحلیل نمودار', ('نمودار', 'چارت', 'تحلیل تکنیکال', 'کندل', 'روند', 'حمایت', 'مقاومت'),
-     ((7, 32, 26), (4, 26, 38), (46, 204, 140), GOLD)),
+     ((10, 9, 5), (26, 19, 8), (46, 204, 140), GOLD)),
     ('basics', 'مبانی فارکس', ('فارکس', 'مبتدی', 'آموزش', 'بازار', 'معامله'),
-     ((10, 30, 30), (8, 44, 52), GOLD, (46, 204, 140))),
+     ((8, 22, 22), (20, 16, 8), GOLD, (46, 204, 140))),
 ]
 
 DEFAULT_TOPIC = ('chart', 'تحلیل بازار فارکس',
-                 ((7, 32, 26), (4, 26, 38), (46, 204, 140), GOLD))
+                 ((10, 9, 5), (26, 19, 8), (46, 204, 140), GOLD))
 
 
 def detect_topic(*texts):
@@ -512,50 +512,49 @@ def _scene_scenario(draw, box, accent, accent2):
 
 def _scene_psychology(draw, box, accent, accent2):
     x0, y0, x1, y1 = box
-    # Side-profile head (facing LEFT) with a calm candlestick chart inside
-    # the head area: composure under market noise. The silhouette is one
-    # closed profile polygon (crown -> forehead -> nose -> lips -> chin ->
-    # neck) plus a shoulder base, drawn from relative coordinates so it
-    # reads as a head in profile at any card size.
+    # Cinematic golden rising chart (admin sample language): a calm,
+    # disciplined staircase of glowing bars climbing toward a bright
+    # ring of light over a reflective floor. No person/head icon: the
+    # previous flat head silhouette read as a clip-art icon, not a poster.
     W = x1 - x0
     H = y1 - y0
     def P(fx, fy):
         return (x0 + int(W * fx), y0 + int(H * fy))
-    skin = (248, 240, 224)
-    # Shoulder / torso base
-    draw.polygon([P(0.30, 0.97), P(0.36, 0.80), P(0.55, 0.73),
-                  P(0.78, 0.78), P(0.86, 0.97)], fill=skin, outline=accent, width=5)
-    # Neck (behind the jaw, before the head polygon)
-    draw.rectangle([P(0.52, 0.60)[0], P(0.52, 0.60)[1],
-                    P(0.66, 0.80)[0], P(0.66, 0.80)[1]], fill=skin, outline=accent, width=4)
-    # Profile outline: crown -> forehead -> nose -> lips -> chin -> jaw
-    profile = [P(0.78, 0.24), P(0.68, 0.12), P(0.55, 0.07), P(0.43, 0.09),
-               P(0.36, 0.16), P(0.33, 0.26), P(0.35, 0.34), P(0.29, 0.42),
-               P(0.33, 0.47), P(0.36, 0.50), P(0.34, 0.54), P(0.37, 0.58),
-               P(0.36, 0.62), P(0.42, 0.66), P(0.50, 0.68), P(0.58, 0.66),
-               P(0.66, 0.60), P(0.72, 0.48), P(0.78, 0.36)]
-    draw.polygon(profile, fill=skin, outline=accent, width=6)
-    # Closed eye (calm, focused): short curved line + brow above it.
-    ex, ey = P(0.42, 0.36)
-    draw.line([(ex - 12, ey), (ex, ey + 5), (ex + 13, ey - 1)], fill=INK, width=5)
-    draw.line([(ex - 14, ey - 16), (ex + 15, ey - 19)], fill=INK, width=5)
-    # Two steady candles inside the upper head (right of the eye line,
-    # clear of the face profile so they read as a chart in the mind).
-    for fx_off, up in ((0.02, True), (0.13, False)):
-        col = (46, 160, 110) if up else (220, 90, 90)
-        bx, by_top = P(0.56 + fx_off, 0.22)
-        bh = max(30, H // 7)
-        top = by_top + (0 if up else bh // 4)
-        bot = top + bh
-        draw.line([(bx, top - 12), (bx, bot + 12)], fill=col, width=5)
-        draw.rectangle([bx - 12, top, bx + 12, bot], fill=col)
-    # Thought bubbles rising from the crown (kept inside the card)
-    for (fx, fy, fr) in ((0.80, 0.16, 0.035), (0.87, 0.10, 0.05), (0.93, 0.05, 0.065)):
-        bx, by = P(fx, fy)
-        br = max(10, int(min(W, H) * fr))
-        if bx + br <= x1 - 4 and by - br >= y0 + 4:
-            draw.ellipse([bx - br, by - br, bx + br, by + br], fill=accent2,
-                         outline=WHITE, width=3)
+    # Soft golden halo rings behind the chart (calm focus / discipline).
+    cx, cy = P(0.58, 0.42)
+    for frac, alpha in ((0.46, 34), (0.36, 52), (0.27, 78)):
+        r = int(min(W, H) * frac)
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r],
+                     outline=accent2 + (alpha,), width=max(3, r // 40))
+    # Reflective floor line near the bottom of the card.
+    floor_y = P(0.5, 0.84)[1]
+    draw.line([(x0 + 14, floor_y), (x1 - 14, floor_y)], fill=accent2 + (130,), width=3)
+    # Rising staircase bars: mostly golden, a couple of calm red dips so
+    # the chart still reads as a market (not a guaranteed profit arrow).
+    bars = [(0.10, 0.34, True), (0.22, 0.46, True), (0.34, 0.40, False),
+            (0.46, 0.56, True), (0.58, 0.66, True), (0.70, 0.60, False),
+            (0.82, 0.78, True)]
+    tops = []
+    for fx, fh, up in bars:
+        bx, _by = P(fx, 0.5)
+        bw = max(14, int(W * 0.055))
+        top = int(floor_y - H * fh)
+        col = accent2 if up else (220, 90, 90)
+        depth = max(5, bw // 3)
+        draw.rectangle([bx - bw + depth, top + depth, bx + bw + depth,
+                        floor_y + depth], fill=(0, 0, 0, 110))
+        draw.rectangle([bx - bw, top, bx + bw, floor_y], fill=col)
+        draw.rectangle([bx - bw, top, bx + bw, top + 6], fill=(255, 255, 255, 110))
+        draw.line([(bx, top - 10), (bx, top)], fill=col, width=4)
+        tops.append((bx, top - 12))
+    # Glowing golden path through the bar tops with an upward head.
+    draw.line(tops, fill=accent2 + (70,), width=12)
+    draw.line(tops, fill=accent2, width=5)
+    ax, ay = tops[-1]
+    draw.polygon([(ax + 24, ay - 2), (ax - 4, ay - 14), (ax - 2, ay + 12)], fill=accent2)
+    # Faint reflections under the floor line.
+    for (px, _py) in tops[::2]:
+        draw.line([(px, floor_y + 6), (px, floor_y + 16)], fill=accent2 + (60,), width=3)
 
 
 def _scene_lit(draw, box, accent, accent2):
@@ -603,6 +602,11 @@ def _scene_chart(draw, box, accent, accent2, seed=7):
     base = y0 + (y1 - y0) * 0.6
     price = base
     pts_top = []
+    # Faint support/resistance bands behind the bars (chart-analysis cue).
+    draw.rectangle([x0 + 6, int(y0 + (y1 - y0) * 0.30), x1 - 6,
+                    int(y0 + (y1 - y0) * 0.30) + 14], fill=accent + (52,))
+    draw.rectangle([x0 + 6, int(y0 + (y1 - y0) * 0.76), x1 - 6,
+                    int(y0 + (y1 - y0) * 0.76) + 14], fill=(235, 96, 96, 52))
     for i in range(count):
         cx = x0 + step * i + step / 2
         drift = rng.uniform(-1, 1.2)
@@ -613,12 +617,27 @@ def _scene_chart(draw, box, accent, accent2, seed=7):
         color = (46, 204, 140) if up else (235, 96, 96)
         top, bottom = price - body_h / 2, price + body_h / 2
         draw.line([(cx, top - 12), (cx, bottom + 12)], fill=color, width=4)
+        # Soft 3D depth: darker offset body + thin top highlight, so the
+        # flat bars read as a glowing 3D chart like the admin sample.
+        depth = max(6, int(step * 0.10))
+        draw.rectangle([cx - step * 0.26 + depth, top + depth,
+                        cx + step * 0.26 + depth, bottom + depth],
+                       fill=(0, 0, 0, 110))
         draw.rectangle([cx - step * 0.26, top, cx + step * 0.26, bottom], fill=color)
+        draw.rectangle([cx - step * 0.26, top, cx + step * 0.26, top + 5],
+                       fill=(255, 255, 255, 90))
         pts_top.append((cx, top - 16))
-    # Trend arrow over candles
-    draw.line(pts_top, fill=accent2, width=4)
+    # Glowing golden path over the bars (the sample's rising arrow):
+    # wide soft halo first, then the bright core line and arrow head.
+    draw.line(pts_top, fill=accent2 + (70,), width=13)
+    draw.line(pts_top, fill=accent2, width=5)
     ax, ay = pts_top[-1]
-    draw.polygon([(ax + 22, ay), (ax - 2, ay - 12), (ax - 2, ay + 12)], fill=accent2)
+    draw.polygon([(ax + 26, ay - 3), (ax - 4, ay - 15), (ax - 2, ay + 11)], fill=accent2)
+    # Reflection floor: faint mirrored tops under the chart baseline.
+    floor_y = min(y1 - 10, int(y0 + (y1 - y0) * 0.84))
+    draw.line([(x0 + 8, floor_y), (x1 - 8, floor_y)], fill=accent2 + (110,), width=3)
+    for (px, py) in pts_top[::2]:
+        draw.line([(px, floor_y + 6), (px, floor_y + 16)], fill=accent2 + (60,), width=3)
 
 
 def _scene_basics(draw, box, accent, accent2):
@@ -676,6 +695,18 @@ def render_illustrated_cover(title, subtitle='', hook='', width=1200, height=630
     top, bottom, accent, accent2 = palette
     img = Image.new('RGB', (width, height), top)
     img = _gradient(img, top, bottom)
+    # Cinematic floor: warm horizon glow low in the frame plus a faint
+    # reflective floor line, echoing the admin's black-gold sample. The
+    # headline panel is drawn later with its own dark fill, so text
+    # readability is unaffected.
+    img = _glow(img, int(width * 0.30), int(height * 0.82),
+                int(min(width, height) * 0.46), (96, 72, 24), 0.34)
+    _floor = ImageDraw.Draw(img, 'RGBA')
+    _fy = int(height * 0.86)
+    _floor.line([(0, _fy), (width, _fy)], fill=GOLD + (90,), width=2)
+    for _fx in range(0, width, max(60, width // 14)):
+        _floor.line([(_fx, _fy + 8), (_fx + max(24, width // 60), _fy + 8)],
+                    fill=GOLD + (45,), width=2)
     img = _glow(img, int(width * 0.78), int(height * 0.18), int(min(width, height) * 0.42),
                 (90, 70, 20), 0.45)
     # Layout geometry is needed early: the background motif must sit behind

@@ -54,6 +54,22 @@ POLLINATIONS_FREE_MODELS = [
 POLLINATIONS_BASE = 'https://gen.pollinations.ai'
 POLLINATIONS_CLASSIC_BASE = 'https://image.pollinations.ai'
 
+# Pollinations Classic allows roughly one image per 45 seconds per IP.
+# The bot runs on shared egress IPs (GitHub Actions), so requests are
+# paced in-process: at least CLASSIC_MIN_INTERVAL seconds between calls,
+# plus one short retry after a 402/429. Any failure still falls back to
+# the local Pillow renderer, so pacing never blocks delivery.
+CLASSIC_MIN_INTERVAL = 46.0
+_classic_last_call_at = [0.0]
+
+
+def _classic_pace():
+    """Wait just long enough to respect the 1-image/45s-per-IP limit."""
+    wait = CLASSIC_MIN_INTERVAL - (time.time() - _classic_last_call_at[0])
+    if _classic_last_call_at[0] and wait > 0:
+        time.sleep(min(wait, CLASSIC_MIN_INTERVAL))
+    _classic_last_call_at[0] = time.time()
+
 # English prompt used only for the optional external provider. The local
 # renderer draws the Persian title itself, so no fake text is requested.
 # The scene/palette follow the detected topic (cover_art.TOPICS) and the
@@ -80,48 +96,51 @@ EXTERNAL_PROMPT_TEMPLATE = (
 
 TOPIC_PROMPTS = {
     'risk': ('risk management and stop-loss discipline',
-             'a large protective shield with a glowing check mark hovering above a thin red stop-loss line, small risk gauge elements, calm confident mood',
-             'deep green and gold'),
+             'a huge glowing golden shield rising from a dark reflective floor, a thin red stop-loss line beneath it, one bright green upward arrow beside the shield',
+             'black, gold and one red accent'),
     'journal': ('trading journal and review habit',
-                'an open premium notebook with a ticked checklist, a fountain pen and soft desk light, organized calm workspace mood',
-                'warm dark brown and gold'),
+                'a large glowing golden upward chart rising behind an open premium notebook on a dark reflective desk, checklist marks without readable words',
+                'black, warm gold and cream'),
     'session': ('market sessions timing (London, New York, Frankfurt, Tokyo)',
-                'a large elegant clock face with glowing session arcs for London and New York overlap, world-time rings, dynamic morning-market mood',
-                'deep navy blue and gold'),
+                'a huge glowing golden clock face over a dark city-market horizon, golden session arcs sweeping across a rising gold chart',
+                'black, deep navy and gold'),
     'news': ('economic calendar and news awareness',
-             'a calendar page with a ringing announcement bell and two highlighted event days, alert but calm mood, no readable text',
-             'deep plum red and gold'),
+             'a huge glowing golden announcement bell above a dark reflective floor, a rising gold chart and two bright highlighted calendar squares without text',
+             'black, plum red and gold'),
     'scenario': ('trading scenario planning (main and alternative plan)',
-                 'a branching fork of two glowing chart paths from one origin point, green main route and red alternative route, decision-making mood',
-                 'deep violet and gold'),
+                 'two glowing chart paths splitting from one point over a dark reflective floor, one bright gold path rising steeply and one red path falling away',
+                 'black, gold and red'),
     'psychology': ('trading psychology and emotional discipline',
-                  'a large rising line graph with green and red price bars climbing upward, a calm steady wave inside a bright golden ring',
-                  'warm amber and gold'),
+                  'a huge glowing golden staircase of rising bars climbing into warm light above a dark reflective floor, calm and disciplined mood',
+                  'black, warm gold and amber'),
     'lit': ('liquidity (LIT) education: sweep and order block',
-            'price action sweeping up into a glowing teal liquidity pool zone then reversing sharply down toward a red order-block zone, educational diagram mood, no readable numbers',
-            'deep teal and gold'),
+            'a bright gold chart sweeping sharply up into a glowing teal liquidity zone then reversing down toward a red zone, all over a dark reflective floor',
+            'black, teal, gold and red'),
     'chart': ('chart analysis: structure, support and resistance',
-              'a clean rising line graph with green and red price bars, highlighted support and resistance bands and a golden trend line',
-              'dark green and gold'),
+              'a huge glowing golden 3D bar chart with a bright upward arrow, support and resistance bands, over a dark reflective floor with a soft golden horizon',
+              'black, gold and white'),
     'basics': ('forex basics for beginners',
-               'three ascending learning steps with a small rising line graph beside them, encouraging beginner-friendly mood',
-               'dark teal and gold'),
+               'three huge glowing golden steps rising toward warm light, a bright upward chart beside them, encouraging beginner mood',
+               'black, gold and teal'),
 }
 
 # Short prompt for the keyless Classic model (sana). The small free model
 # follows short concrete prompts far better than the long external brief:
 # one subject, one style, one palette, explicit bans. Keep it under ~70
 # words and purely visual (no Persian title text inside the prompt).
-# NOTE: avoid the words "candlestick", "golden light" and even "no candles"
-# in the prompt: the small free model latches onto them and draws literal
-# candles/people. Say "price bars" / "line graph" and keep negatives short.
+# Visual target (admin sample 2026-12-28): cinematic black-and-gold
+# finance poster — huge glowing golden 3D chart over a dark reflective
+# floor, soft golden horizon glow, calm dark space for the headline, no
+# people. Our headline panel sits on the RIGHT, so the golden subject is
+# placed on the LEFT. The word "candlestick" is avoided (the small free
+# model drew literal candles); say "3D bar chart" instead.
 CLASSIC_PROMPT_TEMPLATE = (
-    'Digital finance artwork on a dark blue-black background: {scene}. '
-    'The chart is large, bright and fills the left half of the frame; '
-    'the right half is calm dark empty space for a headline. '
-    'Style: clean 3D finance illustration, sharp edges, vivid green, '
-    'red and gold chart elements. Palette: {palette}. '
-    'No people, no text, no logo, no watermark. Wide 16:9 frame.'
+    'Cinematic black and gold finance poster, wide 16:9: {scene}. '
+    'The golden subject is huge and bright on the left side over a dark '
+    'reflective floor, soft golden horizon glow, the right side is calm '
+    'dark empty space for a headline. Style: premium 3D finance '
+    'illustration, sharp details, dramatic contrast. '
+    'Palette: {palette}. No people, no text, no logo, no watermark.'
 )
 
 
@@ -133,7 +152,7 @@ def classic_prompt(title, subtitle='', hook=''):
     except Exception:
         scene = 'chart'
     _topic, scene_desc, palette = TOPIC_PROMPTS.get(
-        scene, ('chart analysis', 'a large rising line graph with green and red price bars and a golden upward trend line', 'dark green and gold'))
+        scene, ('chart analysis', 'a huge glowing golden 3D bar chart with a bright upward arrow over a dark reflective floor', 'black, gold and white'))
     return CLASSIC_PROMPT_TEMPLATE.format(scene=scene_desc, palette=palette)
 
 
@@ -317,10 +336,21 @@ def generate_cover_pollinations_classic(title, subtitle='', hook='', timeout=120
     })
     url = '%s/prompt/%s?%s' % (
         POLLINATIONS_CLASSIC_BASE, urllib.parse.quote(prompt[:1500]), query)
-    data = _http_get_bytes(url, timeout=timeout)
-    if _looks_like_image(data):
-        return data
-    raise RuntimeError('pollinations classic returned non-image bytes')
+    last_error = None
+    for attempt in range(2):
+        _classic_pace()
+        try:
+            data = _http_get_bytes(url, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            last_error = exc
+            if exc.code in (402, 429) and attempt == 0:
+                continue  # one paced retry, then the caller falls back
+            raise
+        if _looks_like_image(data):
+            return data
+        last_error = RuntimeError('pollinations classic returned non-image bytes')
+        break
+    raise RuntimeError('pollinations classic failed: %s' % (last_error,))
 
 
 def _classic_image_acceptable(image_bytes):
