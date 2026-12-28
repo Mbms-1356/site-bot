@@ -19,7 +19,7 @@ jobs:
       GH_REPO: Mbms-1356/site-bot
       SESSION_GRACE_MINUTES: '5'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install dependencies
         run: pip install requests exchange_calendars==4.13.4
       - name: Publish due session event

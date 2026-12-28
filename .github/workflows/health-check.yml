@@ -21,6 +21,6 @@ jobs:
       CONTENT_ADMIN_CHAT_ID: ${{ secrets.CONTENT_ADMIN_CHAT_ID }}
       SITE_URL: https://mbms-1356.github.io/forexin-site-
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Run read-only ecosystem health checks
         run: python3 health_check.py

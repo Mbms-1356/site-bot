@@ -15,9 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Checkout site for integration contracts
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: Mbms-1356/forexin-site-
           path: site
