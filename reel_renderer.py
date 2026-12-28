@@ -36,22 +36,25 @@ def _audio_duration(path) -> float:
 
 
 def _clean_text(text: str) -> str:
-    """Normalize text for the bundled font: Persian digits, safe punctuation."""
+    """Normalize text for the bundled Sans font, glyph-verified.
+
+    Sans HAS ؟ : - . ! «» ، ؛ ٪ but lacks +, (), % and Latin letters.
+    '+' -> 'مثبت' before numbers, '%' -> '٪', Latin tokens dropped —
+    never a tofu box, never 'و' fused to a number.
+    """
     t = str(text or '')
-    # Persian digits ۰-۹ -> ASCII (font-safe), keep meaning.
     t = t.translate(str.maketrans('۰۱۲۳۴۵۶۷۸۹', '0123456789'))
-    # Arabic-Indic digits too.
     t = t.translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
-    # Quote marks render as box glyphs in the bundled fonts: drop them.
-    t = t.replace('«', ' ').replace('»', ' ').replace('“', ' ').replace('”', ' ')
-    t = t.replace('"', ' ')
-    t = t.replace('—', '-').replace('–', '-').replace('ـ', '')
-    # Bundled NotoSansArabic-Bold lacks some Latin symbols in RTL runs
-    # ('+', parentheses and '؟' rendered as boxes on the cover slide).
-    # Use font-safe equivalents: '+' -> و, brackets dropped, '؟' -> '-'.
-    t = t.replace('+', 'و').replace('(', '').replace(')', '').replace('؟', '-')
+    t = t.replace('“', ' ').replace('”', ' ').replace('"', ' ')
+    t = t.replace('—', ' ').replace('–', ' ').replace('ـ', '')
+    t = t.replace('…', '...')
+    t = re.sub(r'\+\s*(?=\d)', 'مثبت ', t)
+    t = t.replace('+', ' ')
+    t = t.replace('(', '').replace(')', '')
+    t = t.replace('%', '٪')
+    t = re.sub(r'[A-Za-z]+', ' ', t)
     t = re.sub(r'\s+', ' ', t).strip()
-    return t
+    return t.rstrip(' +')
 
 
 def _sentences(text: str):

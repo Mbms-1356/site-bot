@@ -473,25 +473,31 @@ def _load_font(size, latin=False):
 
 
 def _clean_cover_text(text):
-    """Font-safe cover text: the bundled font lacks ؟/…/+/() glyphs (boxes).
+    """Font-safe cover text, glyph-verified (see cover_art._clean).
 
-    Mirrors reel_renderer._clean_text so written outputs never show squares.
+    Both bundled fonts lack Latin letters, '+', '()', '%' and '/'; Kufi
+    also lacks ':', '-', '.' and '!'. Map to present glyphs/words only:
+    ':' -> '؛', '%' -> '٪', decimal '.' -> '٫', '+' -> 'مثبت', Latin
+    tokens dropped — never a tofu box, never fused numbers.
     """
     t = str(text or '')
     t = t.translate(str.maketrans('۰۱۲۳۴۵۶۷۸۹', '0123456789'))
     t = t.translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
-    # Quote marks render as box glyphs in the bundled fonts: drop them.
     t = t.replace('«', ' ').replace('»', ' ').replace('“', ' ').replace('”', ' ')
     t = t.replace('"', ' ')
-    t = t.replace('—', '-').replace('–', '-').replace('ـ', '')
-    t = t.replace('…', '...')
-    # The Kufi display font lacks ':' and '-' glyphs (verified with
-    # fontTools): they render as boxes in the headline. Map ':' to the
-    # Persian separator (present in the font) instead of deleting it.
-    # ZWNJ (‌) IS present in both bundled fonts and must stay.
+    t = t.replace('—', ' ').replace('–', ' ').replace('ـ', '')
+    t = t.replace('…', '۔۔۔')
+    t = re.sub(r'\+\s*(?=\d)', 'مثبت ', t)
+    t = t.replace('+', ' ')
+    t = t.replace('(', '').replace(')', '')
+    t = t.replace('%', '٪')
     t = t.replace(':', '؛').replace('-', ' ')
-    t = t.replace('+', 'و').replace('(', '').replace(')', '').replace('؟', ' ')
-    return re.sub(r'\s+', ' ', t).strip()
+    t = t.replace('!', '۔')
+    t = re.sub(r'(?<=\d)\.(?=\d)', '٫', t)
+    t = t.replace('.', '۔')
+    t = re.sub(r'[A-Za-z]+', ' ', t)
+    t = re.sub(r'\s+', ' ', t).strip()
+    return t.rstrip(' ؛۔')
 
 
 def _draw_rtl_text(draw, xy, text, font, fill, anchor='ra'):

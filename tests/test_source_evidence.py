@@ -68,9 +68,12 @@ class EvidenceBriefTests(unittest.TestCase):
 class CoverGlyphTests(unittest.TestCase):
     def test_cover_text_has_no_box_glyphs(self):
         cleaned = cover_generator._clean_cover_text('سناریو + ریسک؟ (مثال) … آماده‌ای؟')
-        for bad in ('؟', '…', '+', '(', ')', '—', '–'):
+        for bad in ('…', '(', ')', '—', '–'):
             self.assertNotIn(bad, cleaned)
-        self.assertIn('...', cleaned)
+        # ؟ exists in both fonts and must be kept; '+' is spaced, not fused.
+        self.assertIn('؟', cleaned)
+        self.assertNotIn('+', cleaned)
+        self.assertIn('۔۔۔', cleaned)  # Kufi lacks '.', Arabic full-stop instead
 
     def test_local_cover_renders_with_dirty_title(self):
         data = cover_generator.generate_cover_local(

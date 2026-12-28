@@ -65,10 +65,12 @@ class HookQualityTests(unittest.TestCase):
 class ReelTextTests(unittest.TestCase):
     def test_clean_text_normalizes_digits_and_unsafe_symbols(self):
         cleaned = reel_renderer._clean_text('نکته ۱۲ + (مثال) «داغ» آماده‌ای؟')
-        self.assertNotIn('+', cleaned)
         self.assertNotIn('(', cleaned)
         self.assertNotIn(')', cleaned)
-        self.assertNotIn('؟', cleaned)
+        # '+' is spaced out (never fused), ؟ is present in the Sans font
+        # and must be kept so questions stay questions.
+        self.assertNotIn('+', cleaned)
+        self.assertIn('؟', cleaned)
         self.assertIn('12', cleaned)
 
     def test_wrap_never_exceeds_max_width(self):

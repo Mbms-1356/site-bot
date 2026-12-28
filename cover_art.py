@@ -41,22 +41,66 @@ def _font(size, kufi=True):
 
 
 def _clean(text):
+    # Kufi DISPLAY font safety, glyph-verified with fontTools cmap.
+    # Present in Kufi: ؟ ، ؛ ٪ ٫ ZWNJ, digits, Arabic letters.
+    # Missing in Kufi (render as tofu boxes): :, +, (, ), %, -, /, «»,
+    # —, –, ., ! and ALL Latin letters. So every missing symbol is mapped
+    # to a present glyph or a word — never left to render as a box:
+    #   ':' -> '؛'   '-' -> ' '   '.' (decimal) -> '٫'   '%' -> '٪'
+    #   '+' -> ' + ' is still a box in Kufi, so '+' before a number/word
+    #   becomes the word 'مثبت' and a standalone '+' is dropped.
+    #   Latin words (BTCUSDT, XAUUSD...) cannot render in Kufi at all:
+    #   they are dropped from the DISPLAY headline (the Sans hook/subtitle
+    #   keeps them via _clean_sans only if that font gains Latin glyphs;
+    #   both bundled fonts lack Latin, so Latin is transliterated-safe:
+    #   removed here, kept nowhere as a box).
     t = str(text or '')
     t = t.translate(str.maketrans('۰۱۲۳۴۵۶۷۸۹', '0123456789'))
     t = t.translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
-    # Quote marks render as box glyphs in the bundled fonts: drop them.
     t = t.replace('«', ' ').replace('»', ' ').replace('“', ' ').replace('”', ' ')
-    # Keep the Persian separator (present in the Kufi font); ':' maps to it
-    # below because the Kufi font lacks the ':' glyph.
     t = t.replace('"', ' ')
-    t = t.replace('—', '-').replace('–', '-').replace('ـ', '')
-    t = t.replace('…', '...').replace('+', 'و')
-    # The Kufi display font lacks ':' and '-' glyphs (verified): boxes.
+    t = t.replace('—', ' ').replace('–', ' ').replace('ـ', '')
+    t = t.replace('…', '۔۔۔')
+    # '+' has NO glyph in Kufi: '+1.5R' -> 'مثبت 1٫5' (R is Latin, dropped
+    # below); a bare '+' between words is dropped, never fused to 'و'.
+    t = re.sub(r'\+\s*(?=\d)', 'مثبت ', t)
+    t = t.replace('+', ' ')
+    t = t.replace('(', '').replace(')', '')
+    t = t.replace('%', '٪')
     t = t.replace(':', '؛').replace('-', ' ')
-    t = t.replace('(', '').replace(')', '').replace('؟', '')
-    return re.sub(r'\s+', ' ', t).strip()
-
-
+    t = t.replace('!', '۔')
+    t = re.sub(r'(?<=\d)\.(?=\d)', '٫', t)
+    t = t.replace('.', '۔')
+    # Latin letters have no Kufi glyph: drop whole Latin tokens so the
+    # headline never shows boxes (numbers and Persian words remain).
+    t = re.sub(r'[A-Za-z]+', ' ', t)
+    t = re.sub(r'\s+', ' ', t).strip()
+    return t.rstrip(' ؛۔')
+def _clean_sans(text):
+    # Sans font safety, glyph-verified: present ؟ : - . ! «» ، ؛ ٪ ZWNJ,
+    # digits. Missing: +, (, ), %, /, —, – and ALL Latin letters.
+    # Same policy: '+' -> 'مثبت' before numbers, '%' -> '٪', Latin dropped,
+    # everything else kept natural.
+    t = str(text or '')
+    t = t.translate(str.maketrans('۰۱۲۳۴۵۶۷۸۹', '0123456789'))
+    t = t.translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
+    t = t.replace('“', ' ').replace('”', ' ').replace('"', ' ')
+    t = t.replace('—', ' ').replace('–', ' ').replace('ـ', '')
+    t = t.replace('…', '۔۔۔')
+    t = re.sub(r'\+\s*(?=\d)', 'مثبت ', t)
+    t = t.replace('+', ' ')
+    t = t.replace('(', '').replace(')', '')
+    t = t.replace('%', '٪')
+    t = re.sub(r'[A-Za-z]+', ' ', t)
+    t = re.sub(r'\s+', ' ', t).strip()
+    return t.rstrip(' مثبت' if False else ' +')
+def _draw_rtl(draw, xy, text, font, fill, anchor='ra'):
+    # Raqm-shaped RTL draw: correct joining, ZWNJ and bidi ordering.
+    try:
+        draw.text(xy, text, font=font, fill=fill, anchor=anchor,
+                  direction='rtl', language='fa')
+    except Exception:
+        draw.text(xy, text, font=font, fill=fill, anchor=anchor)
 # --------------------------------------------------------------------------
 # Topic detection: scene key, badge text, palette
 # --------------------------------------------------------------------------
@@ -857,9 +901,9 @@ def render_illustrated_cover(title, subtitle='', hook='', width=1200, height=630
 
     # --- Headline block: measure first, then centre it vertically ---
     title_clean = _clean(title) or _clean(hook) or 'تحلیل بازار فارکس'
-    hook_clean = _clean(hook)
+    hook_clean = _clean_sans(hook)
     show_hook = bool(hook_clean and hook_clean != title_clean)
-    sub_clean = _clean(subtitle)
+    sub_clean = _clean_sans(subtitle)
     show_sub = bool(sub_clean and sub_clean != title_clean and sub_clean != hook_clean)
     badge_font = _font(max(22, title_size // 2), kufi=True)
     badge_h = badge_font.size + 22

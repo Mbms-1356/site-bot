@@ -81,11 +81,23 @@ class CoverRenderTests(unittest.TestCase):
         self.assertNotEqual(with_sub, without_sub)
 
     def test_clean_strips_box_glyphs(self):
+        # Glyph-verified (fontTools cmap): both bundled fonts HAVE ؟ ، ؛ ٪
+        # and ZWNJ, so ؟ must be KEPT (questions must stay questions);
+        # only truly missing glyphs (… + () — –) are mapped/removed.
         cleaned = cover_art._clean('سناریو؟ (امروز) … آماده‌ای؟')
-        for bad in ('؟', '…', '+', '(', ')', '—', '–', '؛'):
+        for bad in ('…', '(', ')', '—', '–'):
             self.assertNotIn(bad, cleaned)
-        # Trailing question mark must not leave a dangling dash on the cover.
-        self.assertFalse(cleaned.endswith('-'))
+        self.assertIn('؟', cleaned)
+        self.assertTrue(cleaned.endswith('؟'))
+        # '+' is spaced out, never fused into the next word/number.
+        self.assertEqual(cover_art._clean('سود +1.5R'), 'سود مثبت 1٫5')
+        self.assertNotIn('و1', cover_art._clean('سود +1.5R'))
+        self.assertNotIn('+', cover_art._clean('سود +1.5R'))
+        self.assertNotIn('R', cover_art._clean('سود +1.5R'))
+        # Kufi has no ':' glyph: it becomes the Persian separator.
+        self.assertEqual(cover_art._clean('ورود: 100'), 'ورود؛ 100')
+        # Sans keeps natural punctuation.
+        self.assertEqual(cover_art._clean_sans('ورود: 100؟'), 'ورود: 100؟')
 
     def test_kufi_font_is_bundled(self):
         self.assertTrue(os.path.exists(cover_art.KUFIBOLD))
