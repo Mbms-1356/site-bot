@@ -81,7 +81,11 @@ class PrivateReviewTests(unittest.TestCase):
         self.assertTrue(any(path.startswith('content-control/drafts/') for path, _ in json_writes))
         self.assertTrue(any(path.startswith('content-control/previews/generated/') for path, _ in binary_writes))
         self.assertTrue(previews)
-        self.assertTrue(any('پیش‌نویس خصوصی' in text for text in sent_messages))
+        # Admin rule (2026-12-28): no explanatory "draft created" chatter.
+        # Delivery is the assets + copy-ready captions only; the preview
+        # callback above is what sends the full texts in production.
+        self.assertFalse(any('پیش‌نویس خصوصی' in text for text in sent_messages))
+        self.assertFalse(any('در حال بررسی' in text or 'در حال ساخت' in text for text in sent_messages))
         self.assertFalse(any('github.com' in text.lower() for text in sent_messages))
 
     def test_content_control_paths_are_forced_to_private_repository(self):

@@ -29,31 +29,50 @@ PROVIDER_EXTERNAL = 'external-api'
 # renderer draws the Persian title itself, so no fake text is requested.
 # The scene/palette follow the detected topic (cover_art.TOPICS) and the
 # hook, so an external cover illustrates the same subject as the local one.
+# Promptcraft (CapCut/Gemini-grade brief): concrete subject + composition +
+# style + lighting + quality + explicit negatives. Generic one-liners
+# ("modern financial background") produced weak covers; this forces a
+# specific illustrated scene with a clean headline safe-area.
 EXTERNAL_PROMPT_TEMPLATE = (
-    'Professional forex education cover art about "{title}", topic: {topic}, '
-    'illustrated scene: {scene}, palette {palette}, headline space on the right '
-    'side, modern financial background, clean composition, no text, no numbers, '
-    'no logo, no watermark, no buy or sell signal, no profit promise'
+    'Premium forex education poster illustration about "{title}", topic: {topic}. '
+    'Main illustrated scene: {scene}. Style: modern premium fintech 3D-flat illustration, '
+    'soft cinematic lighting, gentle depth of field, high contrast, sharp clean details, '
+    'subtle golden rim light. Palette: {palette}. Composition: subject placed on the left '
+    'and upper area inside safe margins, large calm dark negative space on the right side '
+    'reserved for a Persian headline (no text drawn there), balanced hierarchy, poster-grade '
+    'clarity at thumbnail size. Mood: {mood}. '
+    'Strict negatives: no text, no letters, no numbers, no fake logo, no watermark, '
+    'no buy/sell signal, no profit promise, no cash/coins/luxury props, no readable fake '
+    'chart data, no stock-photo look, no blur, no clutter.'
 )
 
 TOPIC_PROMPTS = {
-    'risk': ('risk management', 'a protective shield with a check mark above a red stop-loss line',
+    'risk': ('risk management and stop-loss discipline',
+             'a large protective shield with a glowing check mark hovering above a thin red stop-loss line, small risk gauge elements, calm confident mood',
              'deep green and gold'),
-    'journal': ('trading journal', 'an open notebook with a checklist and a pencil',
+    'journal': ('trading journal and review habit',
+                'an open premium notebook with a ticked checklist, a fountain pen and soft desk light, organized calm workspace mood',
                 'warm dark brown and gold'),
-    'session': ('market sessions', 'a large clock showing the London and New York session overlap',
+    'session': ('market sessions timing (London, New York, Frankfurt, Tokyo)',
+                'a large elegant clock face with glowing session arcs for London and New York overlap, world-time rings, dynamic morning-market mood',
                 'deep navy blue and gold'),
-    'news': ('economic calendar news', 'a calendar page with a rising announcement bell',
+    'news': ('economic calendar and news awareness',
+             'a calendar page with a ringing announcement bell and two highlighted event days, alert but calm mood, no readable text',
              'deep plum red and gold'),
-    'scenario': ('trading scenario planning', 'a branching path fork with two chart routes',
+    'scenario': ('trading scenario planning (main and alternative plan)',
+                 'a branching fork of two glowing chart paths from one origin point, green main route and red alternative route, decision-making mood',
                  'deep violet and gold'),
-    'psychology': ('trading psychology', 'a calm human head silhouette with a steady candle chart inside',
+    'psychology': ('trading psychology and emotional discipline',
+                  'a calm human head silhouette in profile containing a steady small candlestick chart, serene focused mood, soft warm light',
                   'warm amber and gold'),
-    'lit': ('liquidity (LIT) education', 'price sweeping into a marked liquidity zone',
+    'lit': ('liquidity (LIT) education: sweep and order block',
+            'price action sweeping up into a glowing teal liquidity pool zone then reversing sharply down toward a red order-block zone, educational diagram mood, no readable numbers',
             'deep teal and gold'),
-    'chart': ('chart analysis', 'candlestick chart with support and resistance zones',
+    'chart': ('chart analysis: structure, support and resistance',
+              'a clean candlestick chart with highlighted support and resistance bands and a golden trend line, analytical precise mood',
               'dark green and gold'),
-    'basics': ('forex basics for beginners', 'three ascending steps with a small candlestick chart',
+    'basics': ('forex basics for beginners',
+               'three ascending learning steps/platform blocks with a small candlestick chart rising beside them, encouraging beginner-friendly mood',
                'dark teal and gold'),
 }
 
@@ -67,11 +86,12 @@ def external_prompt(title, subtitle='', hook=''):
         scene, badge = 'chart', 'تحلیل بازار فارکس'
     topic, scene_desc, palette = TOPIC_PROMPTS.get(
         scene, ('chart analysis', 'candlestick chart', 'dark green and gold'))
-    focus = ' '.join(str(x or '').strip() for x in (subtitle, hook) if str(x or '').strip())
+    focus = ' '.join(str(x or '').strip() for x in (hook, subtitle) if str(x or '').strip())
+    mood = (focus[:110] + ' ') if focus else ''
+    mood = (mood + 'trustworthy, educational, premium fintech poster').strip()
     return EXTERNAL_PROMPT_TEMPLATE.format(
         title=str(title or '')[:120], topic=topic,
-        scene=scene_desc + (', mood: ' + focus[:120] if focus else ''),
-        palette=palette)
+        scene=scene_desc, palette=palette, mood=mood)
 
 
 def overlay_cover_text(image_bytes, title, subtitle='', hook='', width=1200, height=630):

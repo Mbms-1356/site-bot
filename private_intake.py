@@ -39,6 +39,28 @@ def _result_links(package, media_url=''):
             '🔒 متن، تصویر و فایل‌های بازبینی در فضای خصوصی نگهداری می‌شوند؛ هنوز چیزی منتشر نشده است.')
 
 
+def _cover_caption(package, kind_label='کاور'):
+    """Short photo caption: title + hook only (full text comes as its own
+    copy-ready messages from preview_package). No explanatory dump."""
+    article = package.get('article', {}) or {}
+    title = str(article.get('title', '') or '').strip()
+    hooks = (package.get('short_video') or {}).get('hooks') or []
+    hook = str(hooks[0] or '').strip() if hooks else ''
+    parts = [f'🎨 {kind_label} — برای بررسی']
+    if title:
+        parts.append(title)
+    if hook and hook != title:
+        parts.append(hook)
+    return '\n'.join(parts)[:1000]
+
+
+def _platform_caption(package, key):
+    """Full copy-ready caption/text for one platform (no extra explanation)."""
+    item = (package.get('platforms', {}) or {}).get(key, {}) or {}
+    text = item.get('caption') or item.get('text') or item.get('description') or ''
+    return str(text).strip()
+
+
 def _intake_ref(request_id):
     return f'telegram-intake:{request_id}' if request_id is not None else ''
 
@@ -150,7 +172,7 @@ def _send_platform_assets(tg_upload, package, rendered, chat_id, menu=None):
     for name, data in rendered.items():
         label = PLATFORM_LABELS.get(name, name)
         tg_upload('sendPhoto', 'photo', f'{slug}-{name}.jpg', data, chat_id,
-                  f'🖼 خروجی {label} — هنوز منتشر نشده است', menu)
+                  f'🖼 {label}', menu)
 
 
 def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_text, put_json,
@@ -188,13 +210,18 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
                      lambda path, value, message: put_json(path, value, message))
         if cover_preview and tg_upload:
             tg_upload('sendPhoto', 'photo', package.get('slug', 'cover') + '.jpg', cover_preview,
-                      chat_id, '🎨 کاور تولیدشده برای بررسی — هنوز منتشر نشده است', menu)
+                      chat_id, _cover_caption(package, 'کاور'), menu)
         if audio_preview and tg_upload:
             tg_upload('sendAudio', 'audio', package.get('slug', 'podcast') + '.mp3', audio_preview,
-                      chat_id, '🔊 پیش‌نمایش صوتی متن — هنوز منتشر نشده است', menu)
+                      chat_id, '🔊 صوت', menu)
         if preview_package_fn:
             preview_package_fn(chat_id, package, article)
-        tg_send(chat_id, f"✅ متن دریافت شد و پیش‌نویس خصوصی ساخته شد.\n📊 امتیاز: {package['quality']['score']}\n\n{_result_links(package)}", menu)
+        if not preview_package_fn:
+            # No preview callback: still deliver the full copy-ready texts.
+            for _key in ('instagram', 'telegram', 'youtube'):
+                _txt = _platform_caption(package, _key)
+                if _txt:
+                    tg_send(chat_id, _txt, menu)
         return True
 
     name, file_id, kind = '', None, ''
@@ -232,8 +259,9 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
                  or bool((msg.get('caption') or '').strip()
                          and any(w in (msg.get('caption') or '')
                                  for w in ('ورود', 'حد ضرر', 'هدف', 'گزارش معامله')))))
-        if not _is_trade_photo:
-            tg_send(chat_id, '⏳ فایل دریافت شد؛ در حال بررسی و ساخت بسته محتوا هستم...', menu)
+        # Admin rule: no progress chatter for ANY intake — deliver only the
+        # finished assets/texts once. (Trade photos were already silent;
+        # now text/image/file intakes are silent too until delivery.)
         data = file_bytes(file_id)
     except Exception:
         tg_send(chat_id, '⚠️ دریافت فایل از تلگرام ناموفق بود. لطفاً همان فایل را دوباره ارسال کنید.', menu)
@@ -424,22 +452,35 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
                     hook=((package.get('short_video') or {}).get('hooks') or [''])[0])
             except Exception:
                 _reel_cover = None
+            # Illustrated topic cover (real scene, not a plain page): deliver
+            # it when the upload itself has no brand logo. The local engine
+            # is free; an external provider is used only if configured.
+            _illus_cover = None
+            if not brief.get('has_brand_logo'):
+                _illus_cover = cover_preview
+            if _illus_cover:
+                tg_upload('sendPhoto', 'photo', package.get('slug', 'cover') + '.jpg',
+                          _illus_cover, chat_id, _cover_caption(package, 'کاور'), menu)
             if _reel_cover:
                 tg_upload('sendPhoto', 'photo', package.get('slug', 'reel-cover') + '.jpg',
                           _reel_cover, chat_id,
-                          '🎬 کاور ریلز (عنوان و قلاب) — هنوز منتشر نشده است', menu)
-            tg_upload('sendPhoto', 'photo', package.get('slug', 'cover') + '.jpg', data, chat_id,
-                      '🖼 پیش‌نمایش عکس ورودی — هنوز منتشر نشده است', menu)
+                          _cover_caption(package, 'کاور ریلز'), menu)
+            tg_upload('sendPhoto', 'photo', package.get('slug', 'input') + '.jpg', data, chat_id,
+                      '🖼 عکس ورودی', menu)
             if audio_preview:
                 tg_upload('sendAudio', 'audio', package.get('slug', 'podcast') + '.mp3', audio_preview,
-                          chat_id, '🔊 پیش‌نمایش صوتی مقاله — هنوز منتشر نشده است', menu)
+                          chat_id, '🔊 صوت', menu)
             if reel_preview:
                 tg_upload('sendVideo', 'video', package.get('slug', 'reel') + '.mp4', reel_preview,
-                          chat_id, '🎬 پیش‌نمایش ویدیوی آموزشی کامل ۹:۱۶ — هنوز منتشر نشده است', menu)
+                          chat_id, '🎬 ریلز', menu)
             _send_platform_assets(tg_upload, package, platform_rendered, chat_id, menu)
         if preview_package_fn:
             preview_package_fn(chat_id, package, article, audio_preview, reel_preview, data, False)
-        tg_send(chat_id, f"✅ عکس با OCR خوانده شد و پیش‌نویس خصوصی ساخته شد.\n🔎 متن استخراج‌شده: {len(extracted)} کاراکتر\n📊 امتیاز: {package['quality']['score']}\n\n{_result_links(package)}", menu)
+        if not preview_package_fn:
+            for _key in ('instagram', 'telegram', 'youtube'):
+                _txt = _platform_caption(package, _key)
+                if _txt:
+                    tg_send(chat_id, _txt, menu)
         return True
 
     from source_analysis import attach_evidence, build_evidence
@@ -494,13 +535,20 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
                  lambda path, value, message: put_json(path, value, message))
     if audio_preview and tg_upload:
         tg_upload('sendAudio', 'audio', package.get('slug', 'podcast') + '.mp3', audio_preview,
-                  chat_id, '🔊 پیش‌نمایش صوتی فایل — هنوز منتشر نشده است', menu)
+                  chat_id, '🔊 صوت', menu)
     if frames and tg_upload:
         tg_upload('sendPhoto', 'photo', package.get('slug', 'video-frame') + '.jpg', frames[0],
-                  chat_id, '🎬 فریم استخراج‌شده از ویدیوی ورودی — هنوز منتشر نشده است', menu)
+                  chat_id, '🎬 فریم ویدیو', menu)
+    if cover_preview and tg_upload:
+        tg_upload('sendPhoto', 'photo', package.get('slug', 'cover') + '.jpg', cover_preview,
+                  chat_id, _cover_caption(package, 'کاور'), menu)
     _send_platform_assets(tg_upload, package, platform_rendered, chat_id, menu)
     if preview_package_fn:
         preview_package_fn(chat_id, package, article, None, None, None, True,
                            data if media_path else None, name, category)
-    tg_send(chat_id, f"✅ فایل دریافت و پیش‌نویس خصوصی ساخته شد.\n📄 نوع: {category}\n📊 امتیاز: {package['quality']['score']}\n\n{_result_links(package)}", menu)
+    if not preview_package_fn:
+        for _key in ('instagram', 'telegram', 'youtube'):
+            _txt = _platform_caption(package, _key)
+            if _txt:
+                tg_send(chat_id, _txt, menu)
     return True

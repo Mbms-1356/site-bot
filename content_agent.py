@@ -168,64 +168,53 @@ def compact_image(data, max_side=1600, quality=82):
 
 def preview_package(chat_id, package, article, audio=None, reel=None, image=None, send_assets=True,
                     source_media=None, source_name='', source_kind=''):
-    """Send every generated asset to the admin before any public publication."""
+    """Deliver copy-ready assets to the admin chat only (manual review).
+
+    Admin rule (2026-12-28): no explanatory dump. Each platform caption is
+    sent as its OWN complete, copy-paste-ready message (full article body,
+    not a one-line excerpt), followed by the reel/podcast scripts as their
+    own messages. The input image itself is delivered by the caller
+    (private_intake) so it is not duplicated here.
+    """
     if not CONTENT_ADMIN_CHAT_ID or str(chat_id) != str(CONTENT_ADMIN_CHAT_ID):
         return
-    package_id = package.get('id', '')
     keyboard = draft_keyboard(package, True)
-    title = article.get('title', 'بدون عنوان')
-    caption = ('🔍 پیش‌نمایش برای بررسی انسانی\n\n' + title + '\n\n' +
-               str(article.get('description', '')) +
-               '\n\n⚠️ ربات چیزی منتشر نمی‌کند؛ همه خروجی‌ها همین‌جا تحویل داده می‌شوند و انتشار دستی با خودتان است.')
-    if image and send_assets:
-        tg_upload('sendPhoto', 'photo', package.get('slug', 'cover') + '.jpg', image, chat_id, caption, keyboard)
-
-    # Everything needed for review/copying is delivered in Telegram; GitHub is
-    # only the behind-the-scenes archive and recovery store.
-    def send_long(text, first_keyboard=None):
-        text = str(text or '')
+    def send_copy(text, first_keyboard=None):
+        """Send one complete copy-ready text (chunked only at Telegram limits)."""
+        text = str(text or '').strip()
         if not text:
             return
-        chunks = [text[i:i + 3500] for i in range(0, len(text), 3500)]
+        # Clean markdown residue so copy-paste is truly clean.
+        text = re.sub(r'\*\*([^*]+)\*\*', r'\1', text).replace('**', '').replace('`', '')
+        chunks = [text[i:i + 4000] for i in range(0, len(text), 4000)]
         for i, chunk in enumerate(chunks):
             tg_send(chat_id, chunk, first_keyboard if i == 0 else None)
 
-    body = article.get('body') or []
-    body_text = '\n\n'.join(
-        ('• ' + str(x.get('heading', '')) + '\n' + str(x.get('content', '')))
-        if isinstance(x, dict) else str(x) for x in body
-    )
-    short_video = package.get('short_video', {})
-    platforms = package.get('platforms', {})
-    lines = [
-        '📰 بسته کامل آماده بررسی در تلگرام',
-        '', '🆔 پیش‌نویس: ' + package_id,
-        '📌 عنوان: ' + title,
-        '', '📝 توضیح کوتاه:', str(article.get('description', '')),
-        '', '📚 متن مقاله:', body_text or str(article.get('excerpt', '')),
-        '', '🔊 متن کامل پادکست:', str(package.get('podcast', {}).get('script') or article.get('podcast_script', '')),
-        '', '🎯 قلاب‌های پیشنهادی:',
-    ]
-    lines.extend('• ' + str(x) for x in short_video.get('hooks', []))
-    lines.extend(['', '🎬 متن ریلز:', str(short_video.get('script', '')),
-                  '', '📣 کپشن‌ها و خروجی پلتفرمی:'])
-    labels = {'instagram': 'اینستاگرام', 'telegram': 'تلگرام', 'whatsapp': 'واتساپ',
-              'tiktok': 'تیک‌تاک', 'youtube': 'یوتیوب', 'linkedin': 'لینکدین', 'x': 'ایکس'}
-    for key, label in labels.items():
-        item = platforms.get(key, {})
+    platforms = package.get('platforms', {}) or {}
+    # Order matters: the most-used copies first, each as its own message.
+    for key in ('instagram', 'telegram', 'youtube', 'whatsapp', 'tiktok', 'linkedin', 'x'):
+        item = platforms.get(key, {}) or {}
         text = item.get('caption') or item.get('text') or item.get('description') or ''
-        tags = item.get('hashtags') or item.get('tags') or []
-        lines.extend(['', '🔹 ' + label + ':', str(text), 'هشتگ‌ها: ' + ' '.join(map(str, tags))])
-    lines.extend(['', '🔗 لینک‌های رسمی:', brand_links(),
-                  '', '⚠️ ربات چیزی منتشر نمی‌کند؛ انتشار دستی با خودتان است.',
-                  '✅ بررسی شد | 🚫 رد | ✏️ اصلاح دستی'])
-    send_long('\n'.join(lines), keyboard)
+        send_copy(text)
+    # Reel script and podcast script as their own copy-ready messages.
+    reel_script = str((package.get('short_video', {}) or {}).get('script', '') or article.get('reel_script', '') or '').strip()
+    if reel_script:
+        send_copy(reel_script)
+    podcast_script = str((package.get('podcast', {}) or {}).get('script', '') or article.get('podcast_script', '') or '').strip()
+    if podcast_script and podcast_script != reel_script:
+        send_copy(podcast_script)
+    # Hooks as one short copy-ready message.
+    hooks = (package.get('short_video', {}) or {}).get('hooks') or []
+    if hooks:
+        send_copy('\n'.join('• ' + str(h) for h in hooks))
+    # One minimal footer with the review keyboard (no explanatory dump).
+    tg_send(chat_id, '✅ بررسی شد | 🚫 رد | ✏️ اصلاح دستی', keyboard)
     if audio and send_assets:
         tg_upload('sendAudio', 'audio', package.get('slug', 'podcast') + '.mp3', audio, chat_id,
-                  '🔊 صوت فارسی تحویلی — ربات منتشر نمی‌کند', keyboard)
+                  '🔊 صوت', keyboard)
     if reel and send_assets:
         tg_upload('sendVideo', 'video', package.get('slug', 'reel') + '.mp4', reel, chat_id,
-                  '🎬 ریلز ۹:۱۶ تحویلی — ربات منتشر نمی‌کند', keyboard)
+                  '🎬 ریلز', keyboard)
     if source_media and send_assets and source_kind in ('audio', 'video', 'document'):
         suffix = Path(str(source_name or '')).suffix.lower()
         safe_name = re.sub(r'[^A-Za-z0-9._-]+', '_',
@@ -239,7 +228,7 @@ def preview_package(chat_id, package, article, audio=None, reel=None, image=None
         else:
             method, field = 'sendDocument', 'document'
         tg_upload(method, field, safe_name or 'source.bin', source_media, chat_id,
-                  '📎 فایل ورودی تحویلی برای بازبینی — ربات منتشر نمی‌کند', keyboard,
+                  '📎 فایل ورودی', keyboard,
                   raise_errors=True)
 
 
