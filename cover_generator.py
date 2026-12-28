@@ -4,10 +4,21 @@ The generated image is a review asset only: it is stored in the private
 staging repository and delivered to the admin's private chat. It is never
 published anywhere by the bot.
 
-Provider order:
-1. External AI image service, only when its API key is configured
-   (``OPENAI_IMAGE_API_KEY`` or ``IMAGE_API_KEY``). Optional and off by default.
-2. Local Pillow render (always available, no secret required): branded
+Free AI providers (admin request 2026-12-28: run the whole project free):
+1. Pollinations with an account key (``POLLINATIONS_API_KEY``): real AI
+   image models (nano-banana / flux) billed in Pollen. The models below are
+   priced at effectively-zero Pollen per image (see the live catalog), but
+   Pollinations does NOT grant a guaranteed free balance: the admin must
+   confirm a free/Quest balance or a capped key budget before setting the
+   secret. No card is required to create an account/key. Works in free mode.
+2. Pollinations Classic keyless endpoint (``image.pollinations.ai``): no key
+   and no account at all, rate-limited (about 1 image / 45s per IP), used as
+   an automatic fallback so a cover is still an AI picture, not a blank page.
+   It is on by default in free-only mode (``POLLINATIONS_CLASSIC=0`` turns it
+   off; any rate-limit/offline failure falls back to the local renderer).
+3. OpenAI-compatible external service, only when its API key is configured
+   (``OPENAI_IMAGE_API_KEY`` or ``IMAGE_API_KEY``) AND free-only mode is off.
+4. Local Pillow render (always available, no secret required): branded
    1200x630 cover with an abstract candlestick chart, Persian title text,
    and the standard educational risk notice.
 
@@ -18,12 +29,30 @@ import json
 import os
 import random
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 PROVIDER_LOCAL = 'local-pillow'
 PROVIDER_EXTERNAL = 'external-api'
+PROVIDER_POLLINATIONS = 'pollinations-free'
+PROVIDER_POLLINATIONS_CLASSIC = 'pollinations-classic'
+
+# Cheapest Pollinations image models (verified against the live catalog
+# 2026-12-28). Prices are in Pollen per image: flux-3-image-klein is
+# effectively zero, nano-banana models cost 0.00003 Pollen, z-image-turbo
+# 0.004 Pollen. Order matters: best quality-per-Pollen first. These still
+# spend account Pollen, so a key must be budget-capped (see module docstring).
+POLLINATIONS_FREE_MODELS = [
+    'google/gemini-nano-banana-3',
+    'black-forest-labs/flux-3-image-klein',
+    'google/gemini-nano-banana-2.1',
+    'tongyi-mai/z-image-turbo',
+]
+POLLINATIONS_BASE = 'https://gen.pollinations.ai'
+POLLINATIONS_CLASSIC_BASE = 'https://image.pollinations.ai'
 
 # English prompt used only for the optional external provider. The local
 # renderer draws the Persian title itself, so no fake text is requested.
@@ -164,6 +193,117 @@ def _external_base_url():
             or 'https://api.openai.com/v1').rstrip('/')
 
 
+def _pollinations_api_key():
+    return (os.environ.get('POLLINATIONS_API_KEY')
+            or os.environ.get('POLLINATIONS_KEY')
+            or '').strip()
+
+
+def _http_get_bytes(url, headers=None, timeout=120):
+    req = urllib.request.Request(
+        url, headers={'User-Agent': 'ForexinContentAgent/1.0', **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        return response.read()
+
+
+def _looks_like_image(data):
+    # Cheap sanity check: real JPEG/PNG magic bytes (never trust a 402 JSON).
+    if not data or len(data) < 1024:
+        return False
+    if data[:3] == b'\xff\xd8\xff':
+        return True
+    if data[:8] == b'\x89PNG\r\n\x1a\n':
+        return True
+    if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return True
+    return False
+
+
+def generate_cover_pollinations(title, subtitle='', hook='', timeout=150):
+    # Generate one cover via Pollinations with the free account key.
+    # Uses the OpenAI-compatible images endpoint with the cheapest good
+    # free models first (see POLLINATIONS_FREE_MODELS). Falls through the
+    # model list on any failure so one unavailable model never breaks the
+    # cover. Returns JPEG/PNG bytes.
+    key = _pollinations_api_key()
+    if not key:
+        raise RuntimeError('pollinations api key is not configured')
+    prompt = external_prompt(title, subtitle, hook)
+    models = [m.strip() for m in
+              os.environ.get('POLLINATIONS_IMAGE_MODEL', '').split(',')
+              if m.strip()] or list(POLLINATIONS_FREE_MODELS)
+    last_error = None
+    for model in models:
+        try:
+            body = json.dumps({
+                'model': model,
+                'prompt': prompt,
+                'size': '1536x1024',
+                'n': 1,
+            }).encode('utf-8')
+            request = urllib.request.Request(
+                POLLINATIONS_BASE + '/v1/images/generations',
+                data=body,
+                headers={
+                    'Authorization': 'Bearer ' + key,
+                    'Content-Type': 'application/json',
+                    'User-Agent': 'ForexinContentAgent/1.0',
+                },
+                method='POST',
+            )
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                payload = json.loads(response.read())
+            items = payload.get('data') or []
+            if not items:
+                raise RuntimeError('pollinations returned no image')
+            first = items[0]
+            if first.get('b64_json'):
+                import base64
+                data = base64.b64decode(first['b64_json'])
+            elif first.get('url'):
+                data = _http_get_bytes(first['url'], timeout=timeout)
+            else:
+                raise RuntimeError('pollinations returned neither data nor URL')
+            if _looks_like_image(data):
+                return data
+            raise RuntimeError('pollinations returned non-image bytes')
+        except Exception as exc:  # try the next free model
+            last_error = exc
+            continue
+    raise RuntimeError('pollinations free models exhausted: %s' % (last_error,))
+
+
+def generate_cover_pollinations_classic(title, subtitle='', hook='', timeout=120):
+    # Keyless Pollinations Classic fallback (no account, no payment).
+    # Rate-limited to roughly one image per 45 seconds per IP; a 402/429
+    # response simply raises so the caller can fall back to the local
+    # Pillow renderer. The classic endpoint may add a tiny watermark;
+    # the caller crops the bottom edge before compositing text/logo.
+    prompt = external_prompt(title, subtitle, hook)
+    seed = random.Random(zlib.crc32((str(title) + '|' + str(hook)).encode('utf-8'))).randint(1, 999999)
+    query = urllib.parse.urlencode({
+        'width': 1024, 'height': 576, 'nologo': 'true', 'seed': seed,
+    })
+    url = '%s/prompt/%s?%s' % (
+        POLLINATIONS_CLASSIC_BASE, urllib.parse.quote(prompt[:1500]), query)
+    data = _http_get_bytes(url, timeout=timeout)
+    if _looks_like_image(data):
+        return data
+    raise RuntimeError('pollinations classic returned non-image bytes')
+
+
+def _crop_bottom_watermark(image_bytes, width=1200, height=630):
+    # Crop the classic endpoint bottom watermark strip, then resize.
+    from PIL import Image
+    img = Image.open(io.BytesIO(image_bytes)).convert('RGB')
+    w, h = img.size
+    img = img.crop((0, 0, w, max(8, int(h * 0.94))))
+    img = img.resize((width, height), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format='JPEG', quality=88)
+    return buf.getvalue()
+
+
 def generate_cover_external(title, subtitle='', hook='', timeout=120):
     """Generate one cover via an OpenAI-compatible image API. Returns JPEG bytes."""
     key = _external_api_key()
@@ -237,7 +377,11 @@ def _clean_cover_text(text):
     t = t.replace('"', ' ')
     t = t.replace('—', '-').replace('–', '-').replace('ـ', '')
     t = t.replace('…', '...')
-    t = t.replace('+', 'و').replace('(', '').replace(')', '').replace('؟', '-')
+    # The Kufi display font lacks ':' and '-' glyphs (verified with
+    # fontTools): they render as boxes in the headline, so drop them there.
+    # ZWNJ (‌) IS present in both bundled fonts and must stay.
+    t = t.replace(':', ' ').replace('-', ' ')
+    t = t.replace('+', 'و').replace('(', '').replace(')', '').replace('؟', ' ')
     return re.sub(r'\s+', ' ', t).strip()
 
 
@@ -391,6 +535,51 @@ def generate_cover_local(title, subtitle='', width=1200, height=630, hook=''):
 def generate_cover(title, subtitle='', hook=''):
     """Generate a real cover image. Returns (jpeg_bytes, provider_name)."""
     free_only = os.environ.get('CONTENT_FREE_ONLY', '1').strip() not in ('0', 'false', 'False')
+    # Free AI path 1: Pollinations with the admin's account key. Allowed in
+    # free-only mode ONLY when POLLINATIONS_FREE_ONLY_KEY=1 confirms the key
+    # is a zero-cost/budget-capped key the admin chose to enable; otherwise a
+    # key alone never spends Pollen silently.
+    if _pollinations_api_key() and os.environ.get(
+            'POLLINATIONS_FREE_ONLY_KEY', '').strip() in ('1', 'true', 'True'):
+        try:
+            data = generate_cover_pollinations(title, subtitle, hook)
+            if data:
+                try:
+                    data = overlay_cover_text(data, title, subtitle, hook)
+                except Exception:
+                    pass
+                try:
+                    import brand_logo as _brand
+                    data = _brand.branded_cover_bytes(data)
+                except Exception:
+                    pass
+                return data, PROVIDER_POLLINATIONS
+        except Exception:
+            pass  # fall through to the keyless classic endpoint
+    # Free AI path 2: keyless Pollinations Classic (no key, no account).
+    # On by default in free-only mode; POLLINATIONS_CLASSIC=0 disables it.
+    # Rate-limited (about 1 image / 45s per IP) and may carry a small
+    # watermark; any failure falls back to the local renderer below.
+    if free_only and os.environ.get('POLLINATIONS_CLASSIC', '1').strip() not in ('0', 'false', 'False'):
+        try:
+            data = generate_cover_pollinations_classic(title, subtitle, hook)
+            if data:
+                try:
+                    data = _crop_bottom_watermark(data)
+                except Exception:
+                    pass
+                try:
+                    data = overlay_cover_text(data, title, subtitle, hook)
+                except Exception:
+                    pass
+                try:
+                    import brand_logo as _brand
+                    data = _brand.branded_cover_bytes(data)
+                except Exception:
+                    pass
+                return data, PROVIDER_POLLINATIONS_CLASSIC
+        except Exception:
+            pass  # rate-limited or offline: local renderer below
     if _external_api_key() and not free_only:
         try:
             data = generate_cover_external(title, subtitle, hook)
@@ -413,6 +602,13 @@ def generate_cover(title, subtitle='', hook=''):
 def cover_status():
     """Report which provider would be used, without exposing any secret."""
     free_only = os.environ.get('CONTENT_FREE_ONLY', '1').strip() not in ('0', 'false', 'False')
+    if _pollinations_api_key() and os.environ.get(
+            'POLLINATIONS_FREE_ONLY_KEY', '').strip() in ('1', 'true', 'True'):
+        return {'provider': PROVIDER_POLLINATIONS,
+                'mode': 'pollinations_key_budget_capped'}
+    if free_only and os.environ.get('POLLINATIONS_CLASSIC', '1').strip() not in ('0', 'false', 'False'):
+        return {'provider': PROVIDER_POLLINATIONS_CLASSIC,
+                'mode': 'pollinations_classic_keyless'}
     if _external_api_key() and not free_only:
         return {'provider': PROVIDER_EXTERNAL, 'mode': 'external_api_configured'}
     return {'provider': PROVIDER_LOCAL, 'mode': 'local_pillow_no_secret_required'}

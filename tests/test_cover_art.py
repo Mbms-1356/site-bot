@@ -131,7 +131,9 @@ class ExternalCoverTests(unittest.TestCase):
         self.assertEqual(img.size, (1200, 630))
 
     def test_generate_cover_falls_back_to_local_without_key(self):
-        with patch.dict('os.environ', {}, clear=True):
+        # Classic disabled here so the test stays hermetic (no network);
+        # cover_status tests cover the Classic reporting separately.
+        with patch.dict('os.environ', {'POLLINATIONS_CLASSIC': '0'}, clear=True):
             data, provider = cover_generator.generate_cover(
                 'تحلیل بازار فارکس امروز', '', 'قلاب تستی')
         self.assertEqual(provider, cover_generator.PROVIDER_LOCAL)

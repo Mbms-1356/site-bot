@@ -80,6 +80,14 @@ jobs:
       # Free-only: free-tier models + local fallbacks + free edge-tts.
       # No paid API is required or used by default.
       CONTENT_FREE_ONLY: '1'
+      # Free AI covers: keyless Pollinations Classic (no key, no account).
+      # Set POLLINATIONS_CLASSIC to '0' in this file to disable it.
+      POLLINATIONS_CLASSIC: '1'
+      # Optional keyed Pollinations (nano-banana/flux). A key alone never
+      # spends: set POLLINATIONS_FREE_ONLY_KEY to '1' ONLY after confirming
+      # a zero-cost/Quest balance or a budget-capped key on the account.
+      POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
+      POLLINATIONS_FREE_ONLY_KEY: '0'
       CONTENT_RUN_SECONDS: '19800'
       CONTENT_SHUTDOWN_GRACE_SECONDS: '480'
       GROQ_KEY: ${{ secrets.GROQ_KEY }}

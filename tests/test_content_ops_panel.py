@@ -220,7 +220,9 @@ class CoverGenerationTests(unittest.TestCase):
         import cover_generator
         with patch.dict('os.environ', {}, clear=True):
             status = cover_generator.cover_status()
-        self.assertEqual(status['provider'], 'local-pillow')
+        # No keys at all: free mode reports the keyless Pollinations
+        # Classic fallback (local Pillow remains the offline fallback).
+        self.assertEqual(status['provider'], 'pollinations-classic')
 
 
 class BrandLogoAndGuideTests(unittest.TestCase):

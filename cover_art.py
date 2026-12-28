@@ -50,6 +50,8 @@ def _clean(text):
     t = t.replace('"', ' ')
     t = t.replace('—', '-').replace('–', '-').replace('ـ', '')
     t = t.replace('…', '...').replace('+', 'و')
+    # The Kufi display font lacks ':' and '-' glyphs (verified): boxes.
+    t = t.replace(':', ' ').replace('-', ' ')
     t = t.replace('(', '').replace(')', '').replace('؟', '')
     return re.sub(r'\s+', ' ', t).strip()
 

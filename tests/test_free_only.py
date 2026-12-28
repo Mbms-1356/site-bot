@@ -6,7 +6,8 @@ Invariants:
   from the admin's own source (zero-cost fallback);
 - vision with no key falls back to OCR and never fabricates trade levels;
 - free model lists contain only ":free" OpenRouter models;
-- covers stay local in free mode even if an external key exists.
+- covers stay local in free mode even if a PAID external key exists, while
+  the free Pollinations providers are allowed (they cost nothing).
 """
 import os
 import unittest
@@ -49,10 +50,34 @@ class LocalFallbackTests(unittest.TestCase):
             result = content_agent.vision_analyze(b'\xff\xd8\xff fake jpeg', 'trade-report.jpg')
         self.assertEqual(result, '')
 
-    def test_cover_stays_local_in_free_mode(self):
+    def test_cover_ignores_paid_external_key_in_free_mode(self):
         with patch.dict(os.environ, {'CONTENT_FREE_ONLY': '1', 'OPENAI_IMAGE_API_KEY': 'sk-fake'}):
             status = cover_generator.cover_status()
-        self.assertEqual(status['provider'], cover_generator.PROVIDER_LOCAL)
+        # A paid external key is never used in free mode; the keyless
+        # Pollinations Classic fallback is the reported free provider.
+        self.assertNotEqual(status['provider'], cover_generator.PROVIDER_EXTERNAL)
+        self.assertEqual(status['provider'], cover_generator.PROVIDER_POLLINATIONS_CLASSIC)
+
+    def test_cover_status_reports_free_pollinations_with_key(self):
+        with patch.dict(os.environ, {'CONTENT_FREE_ONLY': '1',
+                                     'POLLINATIONS_API_KEY': 'sk_free',
+                                     'POLLINATIONS_FREE_ONLY_KEY': '1'}):
+            status = cover_generator.cover_status()
+        self.assertEqual(status['provider'], cover_generator.PROVIDER_POLLINATIONS)
+
+    def test_pollinations_key_alone_never_spends_without_opt_in(self):
+        # A key by itself must not silently spend Pollen: without the
+        # explicit zero-cost opt-in the keyless Classic path is reported.
+        with patch.dict(os.environ, {'CONTENT_FREE_ONLY': '1',
+                                     'POLLINATIONS_API_KEY': 'sk_free'}):
+            status = cover_generator.cover_status()
+        self.assertEqual(status['provider'], cover_generator.PROVIDER_POLLINATIONS_CLASSIC)
+
+    def test_cover_status_reports_classic_fallback_without_key(self):
+        env = {'CONTENT_FREE_ONLY': '1'}
+        with patch.dict(os.environ, env, clear=True):
+            status = cover_generator.cover_status()
+        self.assertEqual(status['provider'], cover_generator.PROVIDER_POLLINATIONS_CLASSIC)
 
 
 class TradeReportVisionWiringTests(unittest.TestCase):
