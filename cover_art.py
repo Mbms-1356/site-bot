@@ -46,12 +46,13 @@ def _clean(text):
     t = t.translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
     # Quote marks render as box glyphs in the bundled fonts: drop them.
     t = t.replace('«', ' ').replace('»', ' ').replace('“', ' ').replace('”', ' ')
-    t = t.replace('؛', ' ')
+    # Keep the Persian separator (present in the Kufi font); ':' maps to it
+    # below because the Kufi font lacks the ':' glyph.
     t = t.replace('"', ' ')
     t = t.replace('—', '-').replace('–', '-').replace('ـ', '')
     t = t.replace('…', '...').replace('+', 'و')
     # The Kufi display font lacks ':' and '-' glyphs (verified): boxes.
-    t = t.replace(':', ' ').replace('-', ' ')
+    t = t.replace(':', '؛').replace('-', ' ')
     t = t.replace('(', '').replace(')', '').replace('؟', '')
     return re.sub(r'\s+', ' ', t).strip()
 

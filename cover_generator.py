@@ -95,18 +95,46 @@ TOPIC_PROMPTS = {
                  'a branching fork of two glowing chart paths from one origin point, green main route and red alternative route, decision-making mood',
                  'deep violet and gold'),
     'psychology': ('trading psychology and emotional discipline',
-                  'a calm human head silhouette in profile containing a steady small candlestick chart, serene focused mood, soft warm light',
+                  'a large rising line graph with green and red price bars climbing upward, a calm steady wave inside a bright golden ring',
                   'warm amber and gold'),
     'lit': ('liquidity (LIT) education: sweep and order block',
             'price action sweeping up into a glowing teal liquidity pool zone then reversing sharply down toward a red order-block zone, educational diagram mood, no readable numbers',
             'deep teal and gold'),
     'chart': ('chart analysis: structure, support and resistance',
-              'a clean candlestick chart with highlighted support and resistance bands and a golden trend line, analytical precise mood',
+              'a clean rising line graph with green and red price bars, highlighted support and resistance bands and a golden trend line',
               'dark green and gold'),
     'basics': ('forex basics for beginners',
-               'three ascending learning steps/platform blocks with a small candlestick chart rising beside them, encouraging beginner-friendly mood',
+               'three ascending learning steps with a small rising line graph beside them, encouraging beginner-friendly mood',
                'dark teal and gold'),
 }
+
+# Short prompt for the keyless Classic model (sana). The small free model
+# follows short concrete prompts far better than the long external brief:
+# one subject, one style, one palette, explicit bans. Keep it under ~70
+# words and purely visual (no Persian title text inside the prompt).
+# NOTE: avoid the words "candlestick", "golden light" and even "no candles"
+# in the prompt: the small free model latches onto them and draws literal
+# candles/people. Say "price bars" / "line graph" and keep negatives short.
+CLASSIC_PROMPT_TEMPLATE = (
+    'Digital finance artwork on a dark blue-black background: {scene}. '
+    'The chart is large, bright and fills the left half of the frame; '
+    'the right half is calm dark empty space for a headline. '
+    'Style: clean 3D finance illustration, sharp edges, vivid green, '
+    'red and gold chart elements. Palette: {palette}. '
+    'No people, no text, no logo, no watermark. Wide 16:9 frame.'
+)
+
+
+def classic_prompt(title, subtitle='', hook=''):
+    """Short topic-aware prompt tuned for the keyless Classic model."""
+    try:
+        import cover_art
+        scene, badge, _palette = cover_art.detect_topic(title, subtitle, hook)
+    except Exception:
+        scene = 'chart'
+    _topic, scene_desc, palette = TOPIC_PROMPTS.get(
+        scene, ('chart analysis', 'a large rising line graph with green and red price bars and a golden upward trend line', 'dark green and gold'))
+    return CLASSIC_PROMPT_TEMPLATE.format(scene=scene_desc, palette=palette)
 
 
 def external_prompt(title, subtitle='', hook=''):
@@ -279,10 +307,13 @@ def generate_cover_pollinations_classic(title, subtitle='', hook='', timeout=120
     # response simply raises so the caller can fall back to the local
     # Pillow renderer. The classic endpoint may add a tiny watermark;
     # the caller crops the bottom edge before compositing text/logo.
-    prompt = external_prompt(title, subtitle, hook)
+    # The free sana model follows SHORT concrete prompts; the long external
+    # brief produced off-topic scenes (people/candles) on this endpoint.
+    prompt = classic_prompt(title, subtitle, hook)
     seed = random.Random(zlib.crc32((str(title) + '|' + str(hook)).encode('utf-8'))).randint(1, 999999)
     query = urllib.parse.urlencode({
         'width': 1024, 'height': 576, 'nologo': 'true', 'seed': seed,
+        'model': 'sana', 'enhance': 'true',
     })
     url = '%s/prompt/%s?%s' % (
         POLLINATIONS_CLASSIC_BASE, urllib.parse.quote(prompt[:1500]), query)
@@ -292,12 +323,59 @@ def generate_cover_pollinations_classic(title, subtitle='', hook='', timeout=120
     raise RuntimeError('pollinations classic returned non-image bytes')
 
 
+def _classic_image_acceptable(image_bytes):
+    """Reject obviously broken Classic results before compositing.
+
+    Cheap Pillow checks only (no extra service): the image must open, be
+    at least 640px wide, and not be nearly flat/blank. Anything suspicious
+    returns False so generate_cover falls back to the local renderer
+    instead of publishing a weak AI background.
+    """
+    try:
+        from PIL import Image
+        img = Image.open(io.BytesIO(image_bytes)).convert('RGB')
+    except Exception:
+        return False
+    if img.size[0] < 640 or img.size[1] < 360:
+        return False
+    small = img.resize((64, 36))
+    pixels = list(small.get_flattened_data())
+    if not pixels:
+        return False
+    means = [sum(c[i] for c in pixels) / len(pixels) for i in range(3)]
+    variance = sum((c[0] - means[0]) ** 2 + (c[1] - means[1]) ** 2
+                   + (c[2] - means[2]) ** 2 for c in pixels) / len(pixels)
+    luminance = [0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] for c in pixels]
+    mean_lum = sum(luminance) / len(luminance)
+    bright_fraction = sum(1 for x in luminance if x > 70) / len(luminance)
+    # Reject near-black/empty frames: the free model sometimes returns an
+    # almost blank dark image. A usable poster background needs a visible
+    # subject, so require a sane mean brightness and some bright pixels.
+    if mean_lum < 30.0 or mean_lum > 242.0:
+        return False
+    if bright_fraction < 0.12:
+        return False
+    return variance > 250.0
+
+
 def _crop_bottom_watermark(image_bytes, width=1200, height=630):
     # Crop the classic endpoint bottom watermark strip, then resize.
+    # Crop (not stretch) to the target aspect so the chart is never distorted.
     from PIL import Image
     img = Image.open(io.BytesIO(image_bytes)).convert('RGB')
     w, h = img.size
-    img = img.crop((0, 0, w, max(8, int(h * 0.94))))
+    keep_h = max(8, int(h * 0.94))
+    img = img.crop((0, 0, w, keep_h))
+    target_ratio = width / float(height)
+    current_ratio = img.size[0] / float(img.size[1])
+    if current_ratio > target_ratio:
+        new_w = int(img.size[1] * target_ratio)
+        left = max(0, (img.size[0] - new_w) // 2)
+        img = img.crop((left, 0, left + new_w, img.size[1]))
+    elif current_ratio < target_ratio:
+        new_h = int(img.size[0] / target_ratio)
+        top = max(0, (img.size[1] - new_h) // 2)
+        img = img.crop((0, top, img.size[0], top + new_h))
     img = img.resize((width, height), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
     img.save(buf, format='JPEG', quality=88)
@@ -378,9 +456,10 @@ def _clean_cover_text(text):
     t = t.replace('—', '-').replace('–', '-').replace('ـ', '')
     t = t.replace('…', '...')
     # The Kufi display font lacks ':' and '-' glyphs (verified with
-    # fontTools): they render as boxes in the headline, so drop them there.
+    # fontTools): they render as boxes in the headline. Map ':' to the
+    # Persian separator (present in the font) instead of deleting it.
     # ZWNJ (‌) IS present in both bundled fonts and must stay.
-    t = t.replace(':', ' ').replace('-', ' ')
+    t = t.replace(':', '؛').replace('-', ' ')
     t = t.replace('+', 'و').replace('(', '').replace(')', '').replace('؟', ' ')
     return re.sub(r'\s+', ' ', t).strip()
 
@@ -563,7 +642,7 @@ def generate_cover(title, subtitle='', hook=''):
     if free_only and os.environ.get('POLLINATIONS_CLASSIC', '1').strip() not in ('0', 'false', 'False'):
         try:
             data = generate_cover_pollinations_classic(title, subtitle, hook)
-            if data:
+            if data and _classic_image_acceptable(data):
                 try:
                     data = _crop_bottom_watermark(data)
                 except Exception:
