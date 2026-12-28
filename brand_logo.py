@@ -9,7 +9,7 @@ The official circular logo lives in ``assets/brand-logo-circle.png``
 - any other Pillow image through :func:`overlay_on_image`.
 
 Placement rules (safe areas, never covering the headline/subtitles):
-- covers (landscape): top-left corner, ~17% of width, with soft shadow;
+- covers (landscape): top-left corner, ~12% of width, with soft shadow;
 - reels (portrait 720x1280): top corner, above the subtitle safe area;
 - session cards: top corner on a darkened band if needed.
 
@@ -162,7 +162,7 @@ def overlay_on_pil_image(img, corner='top-left', fraction=0.17, margin_ratio=0.0
 
 def branded_cover_bytes(jpeg_bytes):
     """Logo placement for 1200x630 covers: top-left, clear of the Persian title."""
-    return overlay_on_image(jpeg_bytes, corner='top-left', fraction=0.17)
+    return overlay_on_image(jpeg_bytes, corner='top-left', fraction=0.12)
 
 
 def branded_reel_image_bytes(image_bytes):

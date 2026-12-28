@@ -131,89 +131,146 @@ def _clean_copy_text(text: str) -> str:
 
 
 def _topic_visual_brief(title: str, body, excerpt: str = ''):
-    """Rich, topic-specific image brief + copy-ready English prompt.
+    """Smart topic-specific image brief: full related background + headline.
 
-    The old single-line prompt produced generic green covers. This builds
-    a detailed brief (subject scene, composition, palette, lighting,
-    negative prompt, per-size composition) from the article topic so any
-    image model (and the local Pillow scene engine) illustrates THIS topic.
+    Prompt-writing is topic-aware (admin request 2026-12-28): it detects
+    the topic scene, the mood (caution / calm / urgency / curiosity), the
+    background picture (topic texture + subject-side motif), and builds a SEPARATE
+    composition prompt per platform size (safe areas differ: reel UI zone,
+    YouTube thumbnail crop, square crop...). The local Pillow engine draws
+    the same brief: topic-texture background + soft motif halo behind the
+    focal card + centred headline panel.
     """
     try:
         import cover_art
         scene, badge, palette = cover_art.detect_topic(title, excerpt, _body_text(body)[:400])
     except Exception:
         scene, badge = 'chart', 'تحلیل بازار فارکس'
-    scene_fa = {
-        'risk': 'سپر محافظتی بزرگ با تیک تأیید بالای خط حد ضرر قرمز؛ حس کنترل ریسک و انضباط',
-        'journal': 'دفترچه ژورنال باز با چک‌لیست تیک‌خورده و مداد؛ ثبت و مرور معامله',
-        'session': 'ساعت بزرگ با نمایش هم‌پوشانی سشن لندن و نیویورک؛ حرکت زمان بازار',
-        'news': 'تقویم اقتصادی با زنگ هشدار و روزهای خبر برجسته؛ انتظار برای داده مهم',
-        'scenario': 'دو راه منشعب از یک نقطه روی نمودار؛ سناریوی اصلی سبز و جایگزین قرمز',
-        'psychology': 'نیم‌رخ آرام معامله‌گر با نمودار کندلی ثابت در ذهن؛ کنترل ترس و طمع',
-        'lit': 'قیمت در حال سویپ به ناحیه نقدینگی بالا و برگشت از اردربلاک؛ مفهوم LIT',
-        'chart': 'نمودار کندلی تمیز با نواحی حمایت و مقاومت و خط روند طلایی',
-        'basics': 'سه پله صعودی یادگیری با نمودار کوچک؛ مسیر مبتدی تا حرفه‌ای',
-    }.get(scene, 'نمودار کندلی تمیز با خط روند طلایی')
-    palette_fa = {
-        'risk': 'سبز تیره عمیق و طلایی', 'journal': 'قهوه‌ای گرم تیره و طلایی',
-        'session': 'سرمه‌ای عمیق و آبی و طلایی', 'news': 'آلویی تیره و قرمز ملایم و طلایی',
-        'scenario': 'بنفش تیره و طلایی', 'psychology': 'کهربایی گرم و طلایی',
-        'lit': 'فیروزه‌ای تیره و طلایی', 'chart': 'سبز تیره و طلایی',
-        'basics': 'فیروزه‌ای تیره و طلایی',
-    }.get(scene, 'سبز تیره و طلایی')
+    # Per-topic smart brief: focal scene, FULL-FRAME background picture,
+    # mood, palette (fa/en), English scene sentence.
+    _BRIEFS = {
+        'risk': ('سپر محافظتی بزرگ با تیک تأیید بالای خط حد ضرر قرمز',
+                 'پس‌زمینه تمام‌قاب: حلقه‌های محافظتی محو و خط حد ضرر قرمز در پایین قاب با هاله طلایی',
+                 'احتیاط و کنترل', 'سبز تیره عمیق و طلایی',
+                 'a protective shield with a check mark above a red stop-loss line',
+                 'deep green and gold'),
+        'journal': ('دفترچه ژورنال باز با چک‌لیست تیک‌خورده و مداد',
+                    'پس‌زمینه تمام‌قاب: خطوط دفترچه و تیک‌های محو در کل قاب، حس میز مطالعه گرم',
+                    'آرام و منظم', 'قهوه‌ای گرم تیره و طلایی',
+                    'an open trading journal notebook with a ticked checklist and a pencil',
+                    'warm dark brown and gold'),
+        'session': ('ساعت بزرگ با نمایش هم‌پوشانی سشن لندن و نیویورک',
+                    'پس‌زمینه تمام‌قاب: حلقه‌های ساعت و کمان‌های سشن در کل قاب با درخشش آبی',
+                    'پویا و زمانی', 'سرمه‌ای عمیق و آبی و طلایی',
+                    'a large clock showing London and New York session overlap',
+                    'deep navy blue and gold'),
+        'news': ('تقویم اقتصادی با زنگ هشدار و روزهای خبر برجسته',
+                 'پس‌زمینه تمام‌قاب: شبکه تقویم محو با خانه‌های خبر برجسته در کل قاب',
+                 'هوشیاری و انتظار', 'آلویی تیره و قرمز ملایم و طلایی',
+                 'an economic calendar page with a warning bell and highlighted news days',
+                 'deep plum red and gold'),
+        'scenario': ('دو راه منشعب از یک نقطه روی نمودار؛ اصلی سبز و جایگزین قرمز',
+                     'پس‌زمینه تمام‌قاب: دو مسیر نورانی منشعب در کل قاب از یک مبدأ مشترک',
+                     'تصمیم‌گیری', 'بنفش تیره و طلایی',
+                     'a branching fork of two chart routes, green main path and red alternative',
+                     'deep violet and gold'),
+        'psychology': ('نیم‌رخ آرام معامله‌گر با نمودار کندلی ثابت در ذهن',
+                       'پس‌زمینه تمام‌قاب: حلقه‌های ذهنی محو و موج آرام ذهن در کل قاب',
+                       'آرام و متمرکز', 'کهربایی گرم و طلایی',
+                       'a calm trader head silhouette with a steady candlestick chart inside',
+                       'warm amber and gold'),
+        'lit': ('قیمت در حال سویپ به ناحیه نقدینگی بالا و برگشت از اردربلاک',
+                'پس‌زمینه تمام‌قاب: کندل‌های بزرگ محو با ناحیه نقدینگی فیروزه‌ای بالا و اردربلاک قرمز پایین',
+                'آموزشی و دقیق', 'فیروزه‌ای تیره و طلایی',
+                'price sweeping into a highlighted liquidity zone then reversing from an order block',
+                'deep teal and gold'),
+        'chart': ('نمودار کندلی تمیز با نواحی حمایت و مقاومت و خط روند طلایی',
+                  'پس‌زمینه تمام‌قاب: کندل‌های بزرگ محو و خط روند طلایی مورب در کل قاب',
+                  'تحلیلی و دقیق', 'سبز تیره و طلایی',
+                  'a clean candlestick chart with support and resistance zones and a golden trend line',
+                  'dark green and gold'),
+        'basics': ('سه پله صعودی یادگیری با نمودار کوچک',
+                   'پس‌زمینه تمام‌قاب: پله‌های صعودی محو و کندل‌های کوچک در کل قاب',
+                   'تشویقی و دوستانه', 'فیروزه‌ای تیره و طلایی',
+                   'three ascending learning steps with a small candlestick chart',
+                   'dark teal and gold'),
+    }
+    (scene_fa, bg_fa, mood_fa, palette_fa, en_scene, en_palette) = _BRIEFS.get(
+        scene, ('نمودار کندلی تمیز با خط روند طلایی',
+                'پس‌زمینه تمام‌قاب: کندل‌های بزرگ محو و خط روند طلایی در کل قاب',
+                'تحلیلی و دقیق', 'سبز تیره و طلایی',
+                'a clean candlestick chart with a golden trend line', 'dark green and gold'))
+    _mood_en = {
+        'احتیاط و کنترل': 'cautious and controlled', 'آرام و منظم': 'calm and organized',
+        'پویا و زمانی': 'dynamic and time-aware', 'هوشیاری و انتظار': 'alert and anticipating',
+        'تصمیم‌گیری': 'decision-making', 'آرام و متمرکز': 'serene and focused',
+        'آموزشی و دقیق': 'educational and precise', 'تحلیلی و دقیق': 'analytical and precise',
+        'تشویقی و دوستانه': 'encouraging and friendly',
+    }.get(mood_fa, 'analytical and precise')
     hook_text = ''
     try:
         _hooks = make_hooks(title, body, excerpt)
         hook_text = _hooks[0] if _hooks else ''
     except Exception:
         hook_text = ''
+    # Per-platform composition (safe areas differ per platform).
+    _SIZES = {
+        'website_cover': ('سایت 1200×630 افقی', 'سوژه چپ، پنل تیتر راست، حاشیه امن کامل'),
+        'instagram_portrait': ('اینستاگرام عمودی 1080×1350', 'صحنه بالا، تیتر وسط، ناحیه پایینی خالی از متن مهم'),
+        'instagram_square': ('اینستاگرام مربع 1080×1080', 'سوژه مرکزی، تیتر بالا/راست، برش مربعی بدون ازدست‌رفتن سوژه'),
+        'reels_story': ('ریلز/استوری 1080×1920 عمودی', 'سوژه بالا، تیتر وسط، پایین قاب (ناحیه دکمه‌های UI) کاملاً خالی و تیره'),
+        'youtube_thumbnail': ('بندانگشتی یوتیوب 1280×720', 'سوژه بزرگ چپ با کنتراست بالا، تیتر راست درشت، خوانا در اندازه کوچک'),
+    }
     visual_prompt_fa = (
-        f'کاور آموزشی حرفه‌ای Forexin درباره «{title}» — صحنه اصلی: {scene_fa}. '
-        f'ترکیب‌بندی: تصویرسازی سه‌بعدی تمیز و مدرن در سمت چپ/بالا، فضای خالی امن و تیره در سمت راست برای تیتر فارسی بزرگ؛ '
+        f'کاور آموزشی حرفه‌ای Forexin درباره «{title}» — صحنه اصلی: {scene_fa}؛ {bg_fa}. '
+        f'حس‌وحال: {mood_fa}. ترکیب‌بندی: پس‌زمینه تصویری مرتبط با بافت موضوعی در کل قاب و نقش‌مایهٔ محو بزرگ پشت سوژه (نه گرادیان خالی)، فضای آرام و تیره پشت پنل تیتر، '
+        f'تصویرسازی سه‌بعدی تمیز و مدرن سوژه در سمت چپ/بالا، پنل تیره نیمه‌شفاف در سمت راست برای تیتر فارسی بزرگ؛ '
         f'پالت رنگی {palette_fa}؛ نورپردازی سینمایی نرم، کنتراست بالا، جزئیات شارپ، سایه ملایم، حس اعتماد و حرفه‌ای‌گری؛ '
         f'بدون هیچ متن، عدد، حروف یا لوگوی جعلی در تصویر (تیتر فارسی بعداً با فونت واقعی روی کاور گذاشته می‌شود)؛ '
-        f'بدون وعده سود، بدون سیگنال خرید/فروش، بدون نمودار با داده جعلی خوانا؛ نسبت‌ها: سایت 1200×630، '
-        f'اینستاگرام عمودی 1080×1350، مربع 1080×1080، ریلز 1080×1920، یوتیوب 1280×720 — سوژه در ناحیه امن مرکزی و دور از لبه‌ها و دکمه‌های UI پلتفرم.'
+        f'بدون وعده سود، بدون سیگنال خرید/فروش، بدون نمودار با داده جعلی خوانا.'
     )
     if hook_text:
         visual_prompt_fa += f' قلاب/پیام کلیدی کاور: «{hook_text}»'
-    # English scene/palette keep the external prompt concrete (not generic).
-    en_scene = {
-        'risk': 'a protective shield with a check mark above a red stop-loss line',
-        'journal': 'an open trading journal notebook with a ticked checklist and a pencil',
-        'session': 'a large clock showing London and New York session overlap',
-        'news': 'an economic calendar page with a warning bell and highlighted news days',
-        'scenario': 'a branching fork of two chart routes, green main path and red alternative',
-        'psychology': 'a calm trader head silhouette with a steady candlestick chart inside',
-        'lit': 'price sweeping into a highlighted liquidity zone then reversing from an order block',
-        'chart': 'a clean candlestick chart with support and resistance zones and a golden trend line',
-        'basics': 'three ascending learning steps with a small candlestick chart',
-    }.get(scene, 'a clean candlestick chart with a golden trend line')
-    en_palette = {
-        'risk': 'deep green and gold', 'journal': 'warm dark brown and gold',
-        'session': 'deep navy blue and gold', 'news': 'deep plum red and gold',
-        'scenario': 'deep violet and gold', 'psychology': 'warm amber and gold',
-        'lit': 'deep teal and gold', 'chart': 'dark green and gold',
-        'basics': 'dark teal and gold',
-    }.get(scene, 'dark green and gold')
+    def _en_prompt(size_key='website_cover'):
+        label_fa, comp_fa = _SIZES[size_key]
+        vertical = size_key in ('instagram_portrait', 'reels_story')
+        layout_en = ('vertical poster layout, subject in the upper area, '
+                     'headline panel in the middle, bottom area kept dark and empty'
+                     if vertical else
+                     'horizontal poster layout, subject on the left, headline panel on the right')
+        return (
+            f'Premium forex education poster illustration about "{str(title)[:120]}", '
+            f'main scene: {en_scene}, related background picture: faint topic texture across the frame '
+            f'plus a large soft motif echo behind the subject only, calm dark space behind the headline panel (not an empty gradient), '
+            f'topic badge "{badge}", palette {en_palette}, mood: {_mood_en}, '
+            f'modern premium fintech 3D-flat illustration, soft cinematic lighting, '
+            f'high contrast, sharp clean details, golden rim light, {layout_en}, '
+            f'safe margins on all sides, poster-grade clarity at thumbnail size, '
+            f'no text, no letters, no numbers, no fake logo, no watermark, no buy/sell signal, '
+            f'no profit promise, no readable fake chart data, no stock-photo look'
+        )
     visual_prompt_en = (
-        f'Premium forex education poster illustration about "{str(title)[:120]}", '
-        f'main scene: {en_scene}, topic badge "{badge}", palette {en_palette}, '
-        f'modern premium fintech 3D-flat illustration, soft cinematic lighting, '
-        f'high contrast, sharp clean details, golden rim light, subject on the left/upper '
-        f'area inside safe margins, large calm dark negative space on the right reserved '
-        f'for a Persian headline (no text drawn there), poster-grade clarity at thumbnail size, '
-        f'no text, no letters, no numbers, no fake logo, no watermark, no buy/sell signal, '
-        f'no profit promise, no readable fake chart data, no stock-photo look'
+        _en_prompt('website_cover')
     )
     negative = ('text, letters, numbers, fake logo, watermark, buy/sell signal arrow with profit claim, '
                 'stacked coins, cash, luxury car, generic stock photo, blurry, low contrast, cluttered')
+    per_size = {}
+    for _k, (_label, _comp) in _SIZES.items():
+        per_size[_k] = {
+            'label': _label, 'composition_fa': _comp,
+            'prompt_fa': visual_prompt_fa + f' چیدمان این سایز ({_label}): {_comp}.',
+            'prompt_en': _en_prompt(_k),
+            'negative_prompt': negative,
+        }
     return {
         'scene': scene, 'badge': badge,
         'prompt_fa': visual_prompt_fa,
         'prompt_en': visual_prompt_en,
         'negative_prompt': negative,
         'hook': hook_text,
+        'mood_fa': mood_fa, 'mood_en': _mood_en,
+        'background_fa': bg_fa,
+        'per_size': per_size,
     }
 
 
@@ -387,14 +444,16 @@ def make_package(article: Dict[str, Any], source_link: str, source_text: str,
             'scene': _brief['scene'],
             'badge': _brief['badge'],
             'cover_hook': _brief['hook'],
+            'background': _brief.get('background_fa', ''),
+            'mood': _brief.get('mood_fa', ''),
             'thumbnail_text': title[:48],
             'alt_text': 'کاور آموزشی درباره ' + title,
             'assets': {
-                'website_cover': {'width': 1200, 'height': 630, 'ratio': '1.91:1', 'prompt': visual_prompt, 'prompt_en': visual_prompt_en, 'negative_prompt': _brief['negative_prompt']},
-                'instagram_portrait': {'width': 1080, 'height': 1350, 'ratio': '4:5', 'prompt': visual_prompt, 'prompt_en': visual_prompt_en, 'negative_prompt': _brief['negative_prompt']},
-                'instagram_square': {'width': 1080, 'height': 1080, 'ratio': '1:1', 'prompt': visual_prompt, 'prompt_en': visual_prompt_en, 'negative_prompt': _brief['negative_prompt']},
-                'reels_story': {'width': 1080, 'height': 1920, 'ratio': '9:16', 'prompt': visual_prompt, 'prompt_en': visual_prompt_en, 'negative_prompt': _brief['negative_prompt']},
-                'youtube_thumbnail': {'width': 1280, 'height': 720, 'ratio': '16:9', 'prompt': visual_prompt, 'prompt_en': visual_prompt_en, 'negative_prompt': _brief['negative_prompt']},
+                'website_cover': {'width': 1200, 'height': 630, 'ratio': '1.91:1', 'prompt': _brief['per_size']['website_cover']['prompt_fa'], 'prompt_en': _brief['per_size']['website_cover']['prompt_en'], 'negative_prompt': _brief['negative_prompt']},
+                'instagram_portrait': {'width': 1080, 'height': 1350, 'ratio': '4:5', 'prompt': _brief['per_size']['instagram_portrait']['prompt_fa'], 'prompt_en': _brief['per_size']['instagram_portrait']['prompt_en'], 'negative_prompt': _brief['negative_prompt']},
+                'instagram_square': {'width': 1080, 'height': 1080, 'ratio': '1:1', 'prompt': _brief['per_size']['instagram_square']['prompt_fa'], 'prompt_en': _brief['per_size']['instagram_square']['prompt_en'], 'negative_prompt': _brief['negative_prompt']},
+                'reels_story': {'width': 1080, 'height': 1920, 'ratio': '9:16', 'prompt': _brief['per_size']['reels_story']['prompt_fa'], 'prompt_en': _brief['per_size']['reels_story']['prompt_en'], 'negative_prompt': _brief['negative_prompt']},
+                'youtube_thumbnail': {'width': 1280, 'height': 720, 'ratio': '16:9', 'prompt': _brief['per_size']['youtube_thumbnail']['prompt_fa'], 'prompt_en': _brief['per_size']['youtube_thumbnail']['prompt_en'], 'negative_prompt': _brief['negative_prompt']},
             },
             'generation': {'provider': 'pending', 'approved_by': None, 'approved_at': None},
         },

@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 import cover_art
 import cover_generator
@@ -56,9 +56,33 @@ class CoverRenderTests(unittest.TestCase):
             'تحلیل بازار فارکس امروز', '', '')
         self.assertNotEqual(with_hook, without_hook)
 
+    def test_wrap_avoids_dangling_conjunction(self):
+        img = Image.new('RGB', (1200, 630))
+        draw = ImageDraw.Draw(img)
+        font = cover_art._font(58, kufi=True)
+        lines = cover_art._wrap(
+            draw, 'آموزش نقدینگی و سویپ نقدینگی در بازار', font, 600, max_lines=3)
+        for line in lines[:-1]:
+            self.assertNotIn(
+                line.split()[-1], ('و', 'یا', 'در', 'به', 'از', 'با', 'که', 'را'))
+
+    def test_square_cover_size(self):
+        data = cover_art.render_illustrated_cover(
+            'مدیریت ریسک در معامله فارکس', 'حد ضرر را کجا بگذاریم؟',
+            'قبل از ورود سناریو را بنویسید', width=1080, height=1080)
+        img = Image.open(io.BytesIO(data))
+        self.assertEqual(img.size, (1080, 1080))
+
+    def test_subtitle_reaches_cover_with_hook(self):
+        with_sub = cover_art.render_illustrated_cover(
+            'تحلیل بازار فارکس امروز', 'یک زیرعنوان کاملاً متفاوت برای تست', 'یک قلاب متفاوت')
+        without_sub = cover_art.render_illustrated_cover(
+            'تحلیل بازار فارکس امروز', '', 'یک قلاب متفاوت')
+        self.assertNotEqual(with_sub, without_sub)
+
     def test_clean_strips_box_glyphs(self):
         cleaned = cover_art._clean('سناریو؟ (امروز) … آماده‌ای؟')
-        for bad in ('؟', '…', '+', '(', ')', '—', '–'):
+        for bad in ('؟', '…', '+', '(', ')', '—', '–', '؛'):
             self.assertNotIn(bad, cleaned)
         # Trailing question mark must not leave a dangling dash on the cover.
         self.assertFalse(cleaned.endswith('-'))

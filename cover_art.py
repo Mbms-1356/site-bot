@@ -46,6 +46,7 @@ def _clean(text):
     t = t.translate(str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789'))
     # Quote marks render as box glyphs in the bundled fonts: drop them.
     t = t.replace('«', ' ').replace('»', ' ').replace('“', ' ').replace('”', ' ')
+    t = t.replace('؛', ' ')
     t = t.replace('"', ' ')
     t = t.replace('—', '-').replace('–', '-').replace('ـ', '')
     t = t.replace('…', '...').replace('+', 'و')
@@ -133,6 +134,105 @@ def _grid(draw, w, h, step, alpha=13):
         draw.line([(0, y), (w, y)], fill=(255, 255, 255, alpha), width=1)
 
 
+def _vignette(img, strength=90):
+    """Darken edges so the full-frame background photo/scene feels cinematic
+    and the headline panel stays readable."""
+    from PIL import Image, ImageDraw, ImageFilter
+    w, h = img.size
+    mask = Image.new('L', (w, h), 0)
+    md = ImageDraw.Draw(mask)
+    md.ellipse([-w * 0.25, -h * 0.35, w * 1.25, h * 1.35], fill=255)
+    mask = mask.filter(ImageFilter.GaussianBlur(min(w, h) // 4))
+    dark = Image.new('RGB', (w, h), (0, 0, 0))
+    return Image.composite(img, Image.blend(img, dark, strength / 255.0), mask)
+
+
+def _bg_scene(draw, scene, box, accent, accent2):
+    """Full-frame background illustration for a topic (drawn LARGE behind
+    the headline panel). Same scene functions, scaled to the whole canvas
+    area so the cover background itself is a related picture, not a flat
+    gradient. Decorative education art only; no fake readable data."""
+    fn = SCENES.get(scene, _scene_chart)
+    try:
+        fn(draw, box, accent, accent2)
+    except Exception:
+        _scene_chart(draw, box, accent, accent2)
+
+
+def _bg_texture(draw, w, h, scene, accent, accent2):
+    """Topic-specific background texture layer over the gradient:
+    faint oversized candles / rings / arcs echoing the topic scene."""
+    rng = random.Random(hash(scene) & 0xFFFF)
+    if scene in ('chart', 'lit', 'basics'):
+        # Oversized faint candles across the lower background.
+        if scene == 'lit':
+            # Faint liquidity / order-block bands framing the background.
+            draw.rectangle([0, int(h * 0.10), w, int(h * 0.20)], fill=accent + (46,))
+            draw.rectangle([0, int(h * 0.80), w, int(h * 0.90)], fill=(235, 96, 96, 46))
+        count = 14
+        step = w / count
+        base = h * 0.72
+        price = base
+        for i in range(count):
+            cx = step * i + step / 2
+            drift = rng.uniform(-1, 1.2)
+            price -= drift * h * 0.045
+            price = max(h * 0.3, min(h * 0.92, price))
+            bh = rng.uniform(h * 0.05, h * 0.13)
+            col = accent if drift >= 0 else (235, 96, 96)
+            draw.line([(cx, price - bh / 2 - 14), (cx, price + bh / 2 + 14)],
+                      fill=col + (70,), width=5)
+            draw.rectangle([cx - step * 0.24, price - bh / 2, cx + step * 0.24,
+                            price + bh / 2], fill=col + (80,))
+    elif scene == 'session':
+        cx, cy = int(w * 0.5), int(h * 0.55)
+        for r in (int(h * 0.42), int(h * 0.34), int(h * 0.26)):
+            draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=accent + (90,), width=3)
+        for i in range(12):
+            a = math.radians(i * 30)
+            draw.line([(cx + int(h * 0.36 * math.sin(a)), cy - int(h * 0.36 * math.cos(a))),
+                       (cx + int(h * 0.42 * math.sin(a)), cy - int(h * 0.42 * math.cos(a)))],
+                      fill=accent2 + (110,), width=4)
+    elif scene in ('risk', 'psychology'):
+        cx, cy = int(w * 0.5), int(h * 0.5)
+        for r in (int(h * 0.5), int(h * 0.4), int(h * 0.3)):
+            draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=accent + (55,), width=3)
+        draw.ellipse([cx - 14, cy - 14, cx + 14, cy + 14], fill=accent2 + (90,))
+    elif scene == 'scenario':
+        my = h // 2
+        draw.line([(0, my), (w // 2, my)], fill=accent2 + (100,), width=6)
+        draw.line([(w // 2, my), (w - 40, int(h * 0.18))], fill=accent + (110,), width=6)
+        draw.line([(w // 2, my), (w - 40, int(h * 0.82))], fill=(235, 96, 96, 110), width=6)
+    elif scene == 'news':
+        for r_i in range(3):
+            for c_i in range(7):
+                cw, ch = w // 7, (h - 120) // 3
+                x0, y0 = c_i * cw + 10, 60 + r_i * ch + 8
+                fill = accent + (60,) if (c_i + r_i) % 5 == 0 else (255, 255, 255, 26)
+                draw.rounded_rectangle([x0, y0, x0 + cw - 20, y0 + ch - 16],
+                                       radius=12, fill=fill)
+    else:  # journal / default
+        for i in range(6):
+            ly = int(h * (0.18 + i * 0.12))
+            draw.line([(50, ly), (w - 50, ly)], fill=(255, 255, 255, 36), width=3)
+            draw.line([(w - 110, ly - 8), (w - 92, ly + 8), (w - 64, ly - 14)],
+                      fill=accent + (120,), width=5)
+
+
+def _headline_panel(img, box, radius=28):
+    """Translucent dark panel (with gold rim) behind the RTL headline so
+    text stays perfectly readable over the full-frame background scene."""
+    from PIL import Image, ImageDraw, ImageFilter
+    w, h = img.size
+    overlay = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+    od = ImageDraw.Draw(overlay)
+    od.rounded_rectangle(box, radius=radius, fill=(3, 14, 11, 185),
+                         outline=GOLD + (255,), width=3)
+    img_rgba = img.convert('RGBA')
+    img_rgba.alpha_composite(overlay)
+    return img_rgba.convert('RGB')
+
+
 def _shadow_card(img, box, radius, fill, shadow_offset=10):
     """Rounded card with soft shadow, pasted back onto img. Returns draw."""
     from PIL import Image, ImageDraw, ImageFilter
@@ -150,29 +250,92 @@ def _shadow_card(img, box, radius, fill, shadow_offset=10):
 
 
 def _wrap(draw, text, font, max_width, max_lines=3):
+    # Words that must never end a line (dangling conjunctions/prepositions).
+    _DANGLE = {'و', 'یا', 'در', 'به', 'از', 'با', 'که', 'را', 'تا', 'هم', 'بر'}
     words = _clean(text).split()
+    def _wlen(s):
+        try:
+            return draw.textlength(s, font=font)
+        except Exception:
+            return len(s) * 20
+    # Greedy first pass, then REBALANCE: repeatedly move the last word of
+    # the longest early line to the start of the next line while that keeps
+    # every line within max_width and no line ends with a dangling word.
+    # This fixes both 'و' at a line end and orphans like 'و طمع' on the
+    # last line ('روان‌شناسی معامله‌گر؛ کنترل ترس و طمع' -> 2 even lines).
     lines, current = [], ''
     for word in words:
         trial = (current + ' ' + word).strip()
-        try:
-            width = draw.textlength(trial, font=font)
-        except Exception:
-            width = len(trial) * 20
-        if current and width > max_width:
+        if current and _wlen(trial) > max_width:
             lines.append(current)
             current = word
         else:
             current = trial
     if current:
         lines.append(current)
+    def _fits(s):
+        return _wlen(s) <= max_width
+    def _bad_end(s):
+        w = s.split()
+        return bool(w) and w[-1] in _DANGLE
+    # Case C (balance): if the first line is much longer than the second,
+    # move its last word down — but never onto a line that would then end
+    # dangling, and never if the first line itself ends dangling (Case A
+    # handles that). This turns 'آموزش نقدینگی و / سویپ نقدینگی در بازار'
+    # into balanced lines instead of an orphaned 'و' at the end.
+    def _balance_once():
+        for i in range(len(lines) - 1):
+            cw = lines[i].split()
+            nw = lines[i + 1].split()
+            if len(cw) < 3 or len(nw) < 2 or _bad_end(lines[i]):
+                continue
+            if _wlen(lines[i]) < _wlen(lines[i + 1]) * 1.35:
+                continue
+            cand_cur = ' '.join(cw[:-1])
+            cand_nxt = cw[-1] + ' ' + lines[i + 1]
+            if _fits(cand_cur) and _fits(cand_nxt) and not _bad_end(cand_cur):
+                lines[i] = cand_cur
+                lines[i + 1] = cand_nxt
+                return True
+        return False
+    while _balance_once():
+        pass
+    for _ in range(6):
+        changed = False
+        for i in range(len(lines) - 1):
+            cur_words = lines[i].split()
+            nxt_words = lines[i + 1].split()
+            if len(cur_words) < 2:
+                continue
+            # Case A: current line ENDS with a dangling word ('… در' /
+            # '… و'): move that word down to start the next line.
+            if _bad_end(lines[i]) and len(cur_words) >= 2:
+                cand_cur = ' '.join(cur_words[:-1])
+                cand_nxt = cur_words[-1] + ' ' + lines[i + 1]
+                if _fits(cand_cur) and _fits(cand_nxt) and not _bad_end(cand_cur):
+                    lines[i] = cand_cur
+                    lines[i + 1] = cand_nxt
+                    changed = True
+                    continue
+            # Case B: next line is an orphan ('و طمع' / single word):
+            # pull one word down from the current line.
+            if len(cur_words) >= 3 and len(nxt_words) >= 1:
+                orphan = len(nxt_words) <= 2 or (
+                    nxt_words[0] in _DANGLE and len(nxt_words) <= 3)
+                if orphan:
+                    cand_cur = ' '.join(cur_words[:-1])
+                    cand_nxt = cur_words[-1] + ' ' + lines[i + 1]
+                    if _fits(cand_cur) and _fits(cand_nxt) and not _bad_end(cand_cur):
+                        lines[i] = cand_cur
+                        lines[i + 1] = cand_nxt
+                        changed = True
+        if not changed:
+            break
     if len(lines) > max_lines:
         lines = lines[:max_lines]
         lines[-1] = lines[-1].rstrip(' .،؛:؟!') + '...'
         while lines[-1] and ' ' in lines[-1]:
-            try:
-                width = draw.textlength(lines[-1], font=font)
-            except Exception:
-                width = len(lines[-1]) * 20
+            width = _wlen(lines[-1])
             if width <= max_width:
                 break
             lines[-1] = lines[-1].rsplit(' ', 1)[0].rstrip(' .،؛:؟!') + '...'
@@ -222,6 +385,9 @@ def _scene_risk(draw, box, accent, accent2):
     shield = [(cx - half, top_y + half // 3), (cx - half, cy),
               (cx, bot_y), (cx + half, cy), (cx + half, top_y + half // 3)]
     draw.polygon(shield, fill=(240, 252, 246), outline=accent, width=7)
+    # Soft right-side shading so the flat shield gains a little depth.
+    draw.polygon([(cx, top_y + half // 3), (cx, bot_y), (cx + half, cy),
+                  (cx + half, top_y + half // 3)], fill=(0, 0, 0, 16))
     # Inner gold rim
     rim = half - 18
     inner = [(cx - rim, top_y + half // 3 + 16), (cx - rim, cy - 4),
@@ -231,11 +397,14 @@ def _scene_risk(draw, box, accent, accent2):
     lw = max(10, half // 12)
     draw.line([(cx - half // 2, cy - 4), (cx - half // 6, cy + half // 3),
                (cx + half // 2, cy - half // 2)], fill=(22, 140, 90), width=lw)
-    # Stop-loss level line with flag under the shield
+    # Dashed stop-loss line with a prohibition marker under the shield
+    # (a plain arrow here read as a buy/sell direction cue).
     ly = min(y1 - 12, bot_y + 26)
-    draw.line([(x0 + 10, ly), (x1 - 34, ly)], fill=(235, 96, 96), width=6)
-    draw.polygon([(x1 - 34, ly - 12), (x1 - 8, ly), (x1 - 34, ly + 12)],
-                 fill=(235, 96, 96))
+    for x in range(x0 + 10, x1 - 42, 26):
+        draw.line([(x, ly), (x + 14, ly)], fill=(235, 96, 96), width=6)
+    px = x1 - 24
+    draw.ellipse([px - 13, ly - 13, px + 13, ly + 13], outline=(235, 96, 96), width=5)
+    draw.line([(px - 9, ly + 9), (px + 9, ly - 9)], fill=(235, 96, 96), width=5)
 
 
 def _scene_journal(draw, box, accent, accent2):
@@ -270,6 +439,10 @@ def _scene_session(draw, box, accent, accent2):
     r = min(x1 - x0, y1 - y0) // 2 - 6
     draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(240, 248, 255, 240),
                  outline=accent, width=6)
+    # Inner decorative ring (replaces the old stray bottom arc).
+    r_in = max(20, r - 46)
+    draw.ellipse([cx - r_in, cy - r_in, cx + r_in, cy + r_in],
+                 outline=accent + (130,), width=3)
     # Hour ticks
     for i in range(12):
         a = math.radians(i * 30)
@@ -285,8 +458,6 @@ def _scene_session(draw, box, accent, accent2):
     hand(60, r - 34, 6, accent2)   # minute ~10
     hand(180, r - 60, 4, (235, 96, 96))
     draw.ellipse([cx - 10, cy - 10, cx + 10, cy + 10], fill=GOLD, outline=INK, width=3)
-    # Sun arc under the clock (session band)
-    draw.arc([x0 + 6, cy + r // 3, x1 - 6, cy + r + 26], 200, 340, fill=accent, width=6)
 
 
 def _scene_news(draw, box, accent, accent2):
@@ -338,35 +509,50 @@ def _scene_scenario(draw, box, accent, accent2):
 
 def _scene_psychology(draw, box, accent, accent2):
     x0, y0, x1, y1 = box
-    # Head-and-shoulders silhouette (kept inside the card) with a calm
-    # candle chart inside the head: composure under market noise.
-    cx, cy = (x0 + x1) // 2, (y0 + y1) // 2 - 14
-    r = min(x1 - x0, y1 - y0) // 2 - 26
-    # Shoulders
-    draw.pieslice([cx - r - 26, cy + r // 2, cx + r + 26, cy + r + 52],
-                  180, 360, fill=(248, 240, 224), outline=accent, width=5)
-    # Head
-    draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(248, 240, 224),
-                 outline=accent, width=6)
-    # Thought bubbles rising from the head (inside the card bounds)
-    for (bx, by, br) in ((cx + r - 16, cy - r - 18, 13), (cx + r + 6, cy - r - 38, 19),
-                         (cx + r + 30, cy - r - 58, 26)):
+    # Side-profile head (facing LEFT) with a calm candlestick chart inside
+    # the head area: composure under market noise. The silhouette is one
+    # closed profile polygon (crown -> forehead -> nose -> lips -> chin ->
+    # neck) plus a shoulder base, drawn from relative coordinates so it
+    # reads as a head in profile at any card size.
+    W = x1 - x0
+    H = y1 - y0
+    def P(fx, fy):
+        return (x0 + int(W * fx), y0 + int(H * fy))
+    skin = (248, 240, 224)
+    # Shoulder / torso base
+    draw.polygon([P(0.30, 0.97), P(0.36, 0.80), P(0.55, 0.73),
+                  P(0.78, 0.78), P(0.86, 0.97)], fill=skin, outline=accent, width=5)
+    # Neck (behind the jaw, before the head polygon)
+    draw.rectangle([P(0.52, 0.60)[0], P(0.52, 0.60)[1],
+                    P(0.66, 0.80)[0], P(0.66, 0.80)[1]], fill=skin, outline=accent, width=4)
+    # Profile outline: crown -> forehead -> nose -> lips -> chin -> jaw
+    profile = [P(0.78, 0.24), P(0.68, 0.12), P(0.55, 0.07), P(0.43, 0.09),
+               P(0.36, 0.16), P(0.33, 0.26), P(0.35, 0.34), P(0.29, 0.42),
+               P(0.33, 0.47), P(0.36, 0.50), P(0.34, 0.54), P(0.37, 0.58),
+               P(0.36, 0.62), P(0.42, 0.66), P(0.50, 0.68), P(0.58, 0.66),
+               P(0.66, 0.60), P(0.72, 0.48), P(0.78, 0.36)]
+    draw.polygon(profile, fill=skin, outline=accent, width=6)
+    # Closed eye (calm, focused): short curved line + brow above it.
+    ex, ey = P(0.42, 0.36)
+    draw.line([(ex - 12, ey), (ex, ey + 5), (ex + 13, ey - 1)], fill=INK, width=5)
+    draw.line([(ex - 14, ey - 16), (ex + 15, ey - 19)], fill=INK, width=5)
+    # Two steady candles inside the upper head (right of the eye line,
+    # clear of the face profile so they read as a chart in the mind).
+    for fx_off, up in ((0.02, True), (0.13, False)):
+        col = (46, 160, 110) if up else (220, 90, 90)
+        bx, by_top = P(0.56 + fx_off, 0.22)
+        bh = max(30, H // 7)
+        top = by_top + (0 if up else bh // 4)
+        bot = top + bh
+        draw.line([(bx, top - 12), (bx, bot + 12)], fill=col, width=5)
+        draw.rectangle([bx - 12, top, bx + 12, bot], fill=col)
+    # Thought bubbles rising from the crown (kept inside the card)
+    for (fx, fy, fr) in ((0.80, 0.16, 0.035), (0.87, 0.10, 0.05), (0.93, 0.05, 0.065)):
+        bx, by = P(fx, fy)
+        br = max(10, int(min(W, H) * fr))
         if bx + br <= x1 - 4 and by - br >= y0 + 4:
             draw.ellipse([bx - br, by - br, bx + br, by + br], fill=accent2,
                          outline=WHITE, width=3)
-    # Calm wave line across the head (composure)
-    pts = []
-    for x in range(cx - r + 22, cx + r - 22, 8):
-        pts.append((x, cy + r // 3 + int(14 * math.sin((x - cx) / 26.0))))
-    draw.line(pts, fill=(46, 140, 110), width=7)
-    # Two steady candles inside the head
-    for off, up in ((-30, True), (22, False)):
-        col = (46, 160, 110) if up else (220, 90, 90)
-        bx = cx + off
-        top = cy - r // 2 + (0 if up else 18)
-        bot = top + 52
-        draw.line([(bx, top - 14), (bx, bot + 14)], fill=col, width=5)
-        draw.rectangle([bx - 13, top, bx + 13, bot], fill=col)
 
 
 def _scene_lit(draw, box, accent, accent2):
@@ -381,6 +567,12 @@ def _scene_lit(draw, box, accent, accent2):
     # Order block zone (bottom, red)
     draw.rounded_rectangle([x0 + 10, y1 - 64, x1 - 10, y1 - 14], radius=12,
                            fill=(235, 96, 96), outline=WHITE, width=3)
+    # Persian zone labels on the RIGHT (the top-left of the card is under
+    # the logo; the sweep spike sits centre-right, so the top label is
+    # drawn after the path, left of the spike marker).
+    label_font = _font(max(18, (y1 - y0) // 15), kufi=False)
+    _draw_shadow_text(draw, (x1 - 24, y1 - 39), 'اردربلاک', label_font,
+                      WHITE, anchor='rm', shadow=None, offset=0)
     # Candle path: up -> sweep spike into the pool -> sharp reversal down
     path = [(0.08, 0.78), (0.22, 0.66), (0.36, 0.55), (0.50, 0.44),
             (0.62, 0.30), (0.70, 0.16), (0.78, 0.34), (0.90, 0.58)]
@@ -391,6 +583,9 @@ def _scene_lit(draw, box, accent, accent2):
     # Sweep marker at the top of the spike
     sx, sy = pts[5]
     draw.polygon([(sx, sy - 26), (sx - 14, sy - 4), (sx + 14, sy - 4)], fill=GOLD)
+    # Nudge the top zone label left of the spike marker so they never meet.
+    _draw_shadow_text(draw, (sx - 26, y0 + 35), 'نقدینگی', label_font,
+                      (6, 40, 36), anchor='rm', shadow=None, offset=0)
     # Imbalance gap dashes between zones
     for gx in range(x0 + 24, x1 - 24, 30):
         draw.line([(gx, mid_y), (gx + 16, mid_y)], fill=accent2, width=5)
@@ -464,7 +659,15 @@ SCENES = {
 # --------------------------------------------------------------------------
 
 def render_illustrated_cover(title, subtitle='', hook='', width=1200, height=630):
-    """Render a topic-illustrated cover. Returns JPEG bytes (1200x630 default)."""
+    """Render a topic-illustrated cover with a related background picture.
+
+    Layout v3 (review of v2 samples): the background is a related picture —
+    topic texture across the frame plus ONE large, soft, blurred echo of the
+    topic motif confined behind the focal card (never behind the headline,
+    where a duplicate read as clutter). The headline block is vertically
+    centred inside its panel, and subtitle + hook can both appear.
+    Returns JPEG bytes (1200x630 default).
+    """
     from PIL import Image, ImageDraw
     scene, badge, palette = detect_topic(title, subtitle, hook)
     top, bottom, accent, accent2 = palette
@@ -472,28 +675,69 @@ def render_illustrated_cover(title, subtitle='', hook='', width=1200, height=630
     img = _gradient(img, top, bottom)
     img = _glow(img, int(width * 0.78), int(height * 0.18), int(min(width, height) * 0.42),
                 (90, 70, 20), 0.45)
+    # Layout geometry is needed early: the background motif must sit behind
+    # the focal card only, and the headline side stays calm and dark.
+    vertical = height > width
+    square = (not vertical) and abs(width - height) <= max(8, width // 20)
+    margin = 56
+    if vertical:
+        art_box = [margin, int(height * 0.06), width - margin,
+                   int(height * 0.06) + int(height * 0.38)]
+        # Panel bottom leaves room for the candle strip BELOW it (no
+        # overlap): strip occupies roughly 0.815H..0.945H.
+        panel_box = [margin - 18, int(height * 0.475), width - margin + 18,
+                     int(height * 0.815)]
+        title_size, hook_size = 52, 31
+        usable = width - 2 * margin
+        text_right = width - margin
+    elif square:
+        art_box = [margin, int(height * 0.16), margin + int(width * 0.42),
+                   int(height * 0.84)]
+        panel_box = [int(width * 0.47), int(height * 0.14),
+                     width - margin + 18, int(height * 0.86)]
+        title_size, hook_size = 52, 31
+        usable = panel_box[2] - panel_box[0] - 56
+        text_right = panel_box[2] - 28
+    else:
+        art_w = int(width * 0.34)
+        art_box = [margin, int(height * 0.16), margin + art_w, int(height * 0.80)]
+        panel_box = [int(width * 0.40), int(height * 0.10),
+                     width - margin + 18, int(height * 0.86)]
+        title_size, hook_size = 58, 34
+        usable = panel_box[2] - panel_box[0] - 56
+        text_right = panel_box[2] - 28
+    # --- Related background PICTURE (v3) ---
+    # 1) Topic texture drawn faintly across the whole frame on the base image.
+    _tex = ImageDraw.Draw(img, 'RGBA')
+    _bg_texture(_tex, width, height, scene, accent, accent2)
+    # 2) ONE large soft echo of the topic motif, blurred hard and confined
+    #    to a padded box behind the focal card (spatial mask => no smear
+    #    behind the headline panel).
+    from PIL import ImageFilter as _IF
+    _mx0 = max(0, art_box[0] - int(width * 0.07))
+    _my0 = max(0, art_box[1] - int(height * 0.07))
+    _mx1 = min(width, art_box[2] + int(width * 0.07))
+    _my1 = min(height, art_box[3] + int(height * 0.07))
+    _echo = Image.new('RGB', (_mx1 - _mx0, _my1 - _my0), top)
+    _echo = _gradient(_echo, top, bottom)
+    _ed = ImageDraw.Draw(_echo, 'RGBA')
+    _bg_scene(_ed, scene, [4, 4, _echo.size[0] - 4, _echo.size[1] - 4], accent, accent2)
+    _echo = _echo.filter(_IF.GaussianBlur(max(14, min(_echo.size) // 14)))
+    _mask = Image.new('L', _echo.size, 0)
+    _md = ImageDraw.Draw(_mask)
+    _md.rounded_rectangle([0, 0, _echo.size[0] - 1, _echo.size[1] - 1],
+                          radius=60, fill=255)
+    _mask = _mask.filter(_IF.GaussianBlur(45))
+    _base_crop = img.crop((_mx0, _my0, _mx1, _my1))
+    img.paste(Image.composite(_echo, _base_crop, _mask), (_mx0, _my0))
+    img = _vignette(img, strength=80)
     draw = ImageDraw.Draw(img, 'RGBA')
     _grid(draw, width, height, 90)
     draw.rectangle([14, 14, width - 15, height - 15], outline=GOLD, width=3)
 
-    vertical = height > width
-    margin = 56
-    if vertical:
-        # Illustration card across the top, headline + hook below it.
-        art_h = int(height * 0.40)
-        art_box = [margin, int(height * 0.07), width - margin, int(height * 0.07) + art_h]
-        text_right = width - margin
-        title_size, hook_size = 50, 30
-        usable = width - 2 * margin
-        y = int(height * 0.50)
-    else:
-        # Illustration card on the left, headline block on the right (RTL).
-        art_w = int(width * 0.34)
-        art_box = [margin, int(height * 0.16), margin + art_w, int(height * 0.80)]
-        text_right = width - margin
-        title_size, hook_size = 58, 34
-        usable = int(width * 0.52)
-        y = int(height * 0.20)
+    # Translucent headline panel over the background picture (readability).
+    img = _headline_panel(img, panel_box)
+    draw = ImageDraw.Draw(img, 'RGBA')
 
     # Illustration card with shadow
     card_fill = (255, 255, 255, 26)
@@ -510,15 +754,15 @@ def render_illustrated_cover(title, subtitle='', hook='', width=1200, height=630
     except Exception:
         _scene_chart(draw, inner, accent, accent2)
 
-    # Topic badge chip above the headline
-    badge_font = _font(max(22, title_size // 2), kufi=True)
-    y = _chip(draw, text_right, y, badge, badge_font)
-    y += 22
-
-    # Bold headline with shadow (Kufi display font, auto-fit down to 34).
-    # A one-word final line reads as a layout bug, so keep shrinking until
-    # the wrap is balanced (or accept the smallest size).
+    # --- Headline block: measure first, then centre it vertically ---
     title_clean = _clean(title) or _clean(hook) or 'تحلیل بازار فارکس'
+    hook_clean = _clean(hook)
+    show_hook = bool(hook_clean and hook_clean != title_clean)
+    sub_clean = _clean(subtitle)
+    show_sub = bool(sub_clean and sub_clean != title_clean and sub_clean != hook_clean)
+    badge_font = _font(max(22, title_size // 2), kufi=True)
+    badge_h = badge_font.size + 22
+    # Title fit: largest size whose wrap is balanced (no 1-word last line).
     lines, title_font = [], _font(title_size, kufi=True)
     for size in (title_size, title_size - 6, title_size - 12, 40, 36, 34):
         if size < 30:
@@ -527,17 +771,10 @@ def render_illustrated_cover(title, subtitle='', hook='', width=1200, height=630
         lines = _wrap(draw, title_clean, title_font, usable, max_lines=3)
         if len(lines) <= 1 or len(lines[-1].split()) >= 2:
             break
-    for line in lines:
-        _draw_shadow_text(draw, (text_right, y), line, title_font, WHITE)
-        y += int(title_font.size * 1.28)
-
-    # Hook chip (highlighted) when different from the title
-    hook_clean = _clean(hook)
-    if hook_clean and hook_clean != title_clean:
-        y += 16
-        # Prefer ONE balanced chip line (shrink to 22pt if needed); a short
-        # orphan second chip reads as a layout bug, not a design choice.
-        hook_lines = []
+    title_line_h = int(title_font.size * 1.28)
+    # Hook fit: prefer one balanced chip line (shrink to 22pt if needed).
+    hook_lines, hook_font = [], _font(hook_size, kufi=False)
+    if show_hook:
         hook_font = _font(hook_size, kufi=False)
         hook_lines = _wrap(draw, hook_clean, hook_font, usable - 30, max_lines=2)
         for hsize in (hook_size - 2, hook_size - 4, 26, 24, 22):
@@ -549,21 +786,46 @@ def render_illustrated_cover(title, subtitle='', hook='', width=1200, height=630
             if len(trial) <= 2 and len(trial[-1].split()) >= 3:
                 hook_lines = trial
         else:
-            # No size gave a balanced result: keep the smallest balanced wrap.
             hook_font = _font(22, kufi=False)
             hook_lines = _wrap(draw, hook_clean, hook_font, usable - 30, max_lines=2)
+    sub_lines, sub_font = [], _font(28, kufi=False)
+    if show_sub:
+        sub_font = _font(28, kufi=False)
+        sub_lines = _wrap(draw, sub_clean, sub_font, usable, max_lines=2)
+        for ssize in (26, 24, 22):
+            if len(sub_lines) <= 1:
+                break
+            sub_font = _font(ssize, kufi=False)
+            sub_lines = _wrap(draw, sub_clean, sub_font, usable, max_lines=2)
+    hook_h = (hook_font.size + 22) if hasattr(hook_font, 'size') else 40
+    total_h = badge_h + 20 + len(lines) * title_line_h
+    if show_hook:
+        total_h += 16 + len(hook_lines) * (hook_h + 10)
+    if show_sub:
+        total_h += 14 + len(sub_lines) * 38
+    y = panel_box[1] + max(24, (panel_box[3] - panel_box[1] - total_h) // 2)
+    # Topic badge chip above the headline
+    y = _chip(draw, text_right, y, badge, badge_font)
+    y += 20
+    for line in lines:
+        _draw_shadow_text(draw, (text_right, y), line, title_font, WHITE)
+        y += title_line_h
+    if show_hook:
+        y += 16
         for line in hook_lines:
             y = _chip(draw, text_right, y, line, hook_font) + 10
-    elif subtitle:
-        sub_font = _font(30, kufi=False)
-        for line in _wrap(draw, subtitle, sub_font, usable, max_lines=1):
-            _draw_shadow_text(draw, (text_right, y + 6), line, sub_font, (190, 224, 205))
-            y += 44
+    if show_sub:
+        y += 14
+        for line in sub_lines:
+            _draw_shadow_text(draw, (text_right, y), line, sub_font, (190, 224, 205))
+            y += 38
 
-    # Vertical covers: balance the lower area with a mini candle strip so the
-    # bottom of the frame is never an empty green void.
-    if vertical and y < height - 180:
-        strip = [margin, height - 250, width - margin, height - 96]
+    # Vertical covers: a mini candle strip BELOW the headline panel (never
+    # overlapping it) so the bottom of the frame is never an empty void.
+    if vertical:
+        # The panel was already shortened at layout time, so this strip
+        # sits strictly below it with a clear gap.
+        strip = [margin, panel_box[3] + 16, width - margin, height - 70]
         _shadow_card(img, strip, 22, (255, 255, 255, 18))
         draw = ImageDraw.Draw(img, 'RGBA')
         _scene_chart(draw, [strip[0] + 22, strip[1] + 16, strip[2] - 22, strip[3] - 16],
@@ -576,12 +838,15 @@ def render_illustrated_cover(title, subtitle='', hook='', width=1200, height=630
     _draw_shadow_text(draw, (width / 2, height - 26), notice, notice_font,
                       GOLD, anchor='mm', shadow=None, offset=0)
 
-    # Official circular logo (skipped automatically if already present)
+    # Official circular logo in the top-left safe area ABOVE the art card
+    # (skipped automatically if already present). Kept clear of the subject
+    # so the illustration itself is never covered.
     try:
         import brand_logo
+        _logo_frac = 0.13 if vertical else 0.12
         img = brand_logo.overlay_on_pil_image(
             img, corner='top-left' if not vertical else 'top-right',
-            fraction=0.17 if not vertical else 0.20)
+            fraction=_logo_frac)
     except Exception:
         pass
     buf = io.BytesIO()
