@@ -138,8 +138,8 @@ def _grid(draw, w, h, step, alpha=13):
 
 
 def _vignette(img, strength=90):
-    """Darken edges so the full-frame background photo/scene feels cinematic
-    and the headline panel stays readable."""
+    # Darken edges so the full-frame background photo/scene feels cinematic
+    # and the headline panel stays readable.
     from PIL import Image, ImageDraw, ImageFilter
     w, h = img.size
     mask = Image.new('L', (w, h), 0)
@@ -148,6 +148,69 @@ def _vignette(img, strength=90):
     mask = mask.filter(ImageFilter.GaussianBlur(min(w, h) // 4))
     dark = Image.new('RGB', (w, h), (0, 0, 0))
     return Image.composite(img, Image.blend(img, dark, strength / 255.0), mask)
+
+
+def _shade(color, factor):
+    # Scale an RGB color by factor (0..1.6) for fake 3D face shading.
+    return tuple(max(0, min(255, int(c * factor))) for c in color[:3])
+
+
+def _floor_reflection(img, floor_y, height=110, strength=0.55):
+    # Mirror the strip above floor_y below it, faded and blurred.
+    # This is the cheap Pillow trick behind a believable reflective floor:
+    # take the scene slice just above the floor line, flip it vertically,
+    # compress it, fade it toward black with a vertical gradient mask and
+    # blur it slightly. The result reads as a glossy dark floor reflection
+    # instead of a drawn line. Returns a new RGB image.
+    from PIL import Image, ImageFilter
+    w, h = img.size
+    floor_y = max(10, min(h - 12, int(floor_y)))
+    height = max(8, min(int(height), h - floor_y))
+    strip_h = min(height, floor_y)
+    strip = img.crop((0, floor_y - strip_h, w, floor_y)).transpose(
+        Image.Transpose.FLIP_TOP_BOTTOM)
+    if strip.size[1] != height:
+        strip = strip.resize((w, height), Image.Resampling.LANCZOS)
+    # Fade: strongest right below the floor line, gone at the bottom.
+    mask = Image.new('L', (w, height), 0)
+    md = ImageDraw.Draw(mask)
+    for yy in range(height):
+        alpha = int(255 * strength * (1.0 - yy / float(height)) ** 1.6)
+        md.line([(0, yy), (w, yy)], fill=alpha)
+    mask = mask.filter(ImageFilter.GaussianBlur(2))
+    out = img.copy()
+    base = out.crop((0, floor_y, w, floor_y + height))
+    blended = Image.composite(strip, base, mask)
+    blended = blended.filter(ImageFilter.GaussianBlur(1.2))
+    out.paste(blended, (0, floor_y))
+    return out
+
+
+def _bar_3d(draw, cx, top, bottom, half_w, color, depth=None, light=(255, 244, 200)):
+    # Draw one bar with fake 3D depth: dark side face, bright top face,
+    # a soft front gradient and a specular highlight strip. This is what
+    # makes flat Pillow bars read as glowing 3D columns in the sample.
+    depth = depth or max(6, int(half_w * 0.55))
+    dark = _shade(color, 0.42)
+    mid = _shade(color, 0.78)
+    # Side face (right, darker) — drawn first so the front overlaps it.
+    draw.polygon([(cx + half_w, top), (cx + half_w + depth, top - depth),
+                  (cx + half_w + depth, bottom - depth), (cx + half_w, bottom)],
+                 fill=dark)
+    # Top face (brightest, catches the light).
+    draw.polygon([(cx - half_w, top), (cx - half_w + depth, top - depth),
+                  (cx + half_w + depth, top - depth), (cx + half_w, top)],
+                 fill=_shade(color, 1.25))
+    # Front face with a simple vertical gradient (bright top -> mid).
+    span = max(1, int(bottom - top))
+    for i in range(0, span, 6):
+        ratio = i / float(span)
+        c = tuple(int(color[j] + (mid[j] - color[j]) * ratio) for j in range(3))
+        draw.rectangle([cx - half_w, top + i, cx + half_w, min(bottom, top + i + 6)],
+                       fill=c)
+    # Specular highlight: thin bright strip near the left edge.
+    draw.rectangle([cx - half_w + 2, top + 4, cx - half_w + 6, bottom - 4],
+                   fill=light + (120,))
 
 
 def _bg_scene(draw, scene, box, accent, accent2):
@@ -540,11 +603,10 @@ def _scene_psychology(draw, box, accent, accent2):
         bw = max(14, int(W * 0.055))
         top = int(floor_y - H * fh)
         col = accent2 if up else (220, 90, 90)
-        depth = max(5, bw // 3)
-        draw.rectangle([bx - bw + depth, top + depth, bx + bw + depth,
-                        floor_y + depth], fill=(0, 0, 0, 110))
-        draw.rectangle([bx - bw, top, bx + bw, floor_y], fill=col)
-        draw.rectangle([bx - bw, top, bx + bw, top + 6], fill=(255, 255, 255, 110))
+        # Fake-3D column: dark side face, bright top face, front gradient
+        # and a specular strip, so the staircase reads as glowing 3D bars
+        # over the dark floor instead of flat rectangles.
+        _bar_3d(draw, bx, top, floor_y, bw, col)
         draw.line([(bx, top - 10), (bx, top)], fill=col, width=4)
         tops.append((bx, top - 12))
     # Glowing golden path through the bar tops with an upward head.
@@ -552,9 +614,6 @@ def _scene_psychology(draw, box, accent, accent2):
     draw.line(tops, fill=accent2, width=5)
     ax, ay = tops[-1]
     draw.polygon([(ax + 24, ay - 2), (ax - 4, ay - 14), (ax - 2, ay + 12)], fill=accent2)
-    # Faint reflections under the floor line.
-    for (px, _py) in tops[::2]:
-        draw.line([(px, floor_y + 6), (px, floor_y + 16)], fill=accent2 + (60,), width=3)
 
 
 def _scene_lit(draw, box, accent, accent2):
@@ -617,15 +676,10 @@ def _scene_chart(draw, box, accent, accent2, seed=7):
         color = (46, 204, 140) if up else (235, 96, 96)
         top, bottom = price - body_h / 2, price + body_h / 2
         draw.line([(cx, top - 12), (cx, bottom + 12)], fill=color, width=4)
-        # Soft 3D depth: darker offset body + thin top highlight, so the
-        # flat bars read as a glowing 3D chart like the admin sample.
-        depth = max(6, int(step * 0.10))
-        draw.rectangle([cx - step * 0.26 + depth, top + depth,
-                        cx + step * 0.26 + depth, bottom + depth],
-                       fill=(0, 0, 0, 110))
-        draw.rectangle([cx - step * 0.26, top, cx + step * 0.26, bottom], fill=color)
-        draw.rectangle([cx - step * 0.26, top, cx + step * 0.26, top + 5],
-                       fill=(255, 255, 255, 90))
+        # Fake-3D columns (side/top faces + front gradient + specular
+        # strip) so the chart reads as glowing 3D bars like the sample,
+        # instead of flat rectangles with a hard drop shadow.
+        _bar_3d(draw, cx, top, bottom, step * 0.26, color)
         pts_top.append((cx, top - 16))
     # Glowing golden path over the bars (the sample's rising arrow):
     # wide soft halo first, then the bright core line and arrow head.
@@ -633,11 +687,10 @@ def _scene_chart(draw, box, accent, accent2, seed=7):
     draw.line(pts_top, fill=accent2, width=5)
     ax, ay = pts_top[-1]
     draw.polygon([(ax + 26, ay - 3), (ax - 4, ay - 15), (ax - 2, ay + 11)], fill=accent2)
-    # Reflection floor: faint mirrored tops under the chart baseline.
+    # Reflection floor line under the chart baseline (the real mirrored
+    # reflection is composited on the full frame in the renderer).
     floor_y = min(y1 - 10, int(y0 + (y1 - y0) * 0.84))
     draw.line([(x0 + 8, floor_y), (x1 - 8, floor_y)], fill=accent2 + (110,), width=3)
-    for (px, py) in pts_top[::2]:
-        draw.line([(px, floor_y + 6), (px, floor_y + 16)], fill=accent2 + (60,), width=3)
 
 
 def _scene_basics(draw, box, accent, accent2):
@@ -787,6 +840,20 @@ def render_illustrated_cover(title, subtitle='', hook='', width=1200, height=630
             scene_fn(draw, inner, accent, accent2)
     except Exception:
         _scene_chart(draw, inner, accent, accent2)
+
+    # Real reflective floor: mirror the strip just above the card's floor
+    # line below it, faded + blurred, so the golden subject appears to sit
+    # on a glossy dark floor like the admin sample. Applied only inside
+    # the art card band so it never touches the headline panel text.
+    try:
+        _floor_y = inner[1] + int((inner[3] - inner[1]) * 0.84)
+        _band_h = max(18, int((inner[3] - inner[1]) * 0.16))
+        img = _floor_reflection(img, _floor_y, height=_band_h, strength=0.5)
+        draw = ImageDraw.Draw(img, 'RGBA')
+        draw.line([(inner[0] + 6, _floor_y), (inner[2] - 6, _floor_y)],
+                  fill=accent2 + (150,), width=3)
+    except Exception:
+        pass
 
     # --- Headline block: measure first, then centre it vertically ---
     title_clean = _clean(title) or _clean(hook) or 'تحلیل بازار فارکس'
