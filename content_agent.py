@@ -1795,7 +1795,56 @@ def process_once(updates_override=None):
                         continue
                     tg_send(chat_id, '✅ بررسی شد و در حالت تحویل دستی ثبت گردید.\nربات هیچ‌چیز را در سایت، کانال یا شبکه‌های اجتماعی منتشر نکرده است. متن، کپشن‌ها، عکس، صوت و فیلم همین‌جا در گفت‌وگوی خصوصی تحویل داده شده‌اند؛ انتشار با خودتان است.', MAIN_MENU)
             elif data == 'status':
-                tg_send(chat_id, '✅ کارخانه محتوا فعال است و کانال Base را در اجرای بعدی بررسی می‌کند.', MAIN_MENU)
+                # Real Base-channel check (admin rule): drain the durable
+                # private queue NOW (this processes any queued channel_post
+                # immediately via handle_post) and report the true state.
+                # Telegram only delivers NEW channel posts as updates — old
+                # history cannot be fetched — so "nothing new" is reported
+                # honestly instead of a fake promise.
+                _checked = 0
+                _queue_note = ''
+                try:
+                    start_private_queue_worker()
+                    _deadline = time.monotonic() + 20
+                    while time.monotonic() < _deadline:
+                        with PRIVATE_QUEUE_WRITE_LOCK:
+                            _pending = private_intake_queue.claim_next(
+                                _private_queue_fetch, _private_queue_put,
+                                force_due=True)
+                        if _pending is None:
+                            break
+                        _checked += 1
+                        try:
+                            _result = _process_private_queue_job(_pending)
+                        except Exception:
+                            _result = 'failed'
+                        try:
+                            with PRIVATE_QUEUE_WRITE_LOCK:
+                                if _result == 'failed':
+                                    private_intake_queue.fail(
+                                        _pending.get('update_id'), 'manual channel check failed',
+                                        _private_queue_fetch, _private_queue_put)
+                                else:
+                                    private_intake_queue.complete(
+                                        _pending.get('update_id'), _result,
+                                        _private_queue_fetch, _private_queue_put)
+                        except Exception:
+                            break
+                except Exception:
+                    _queue_note = '\n⚠️ بررسی صف خصوصی در این لحظه ممکن نشد؛ دوباره تلاش کنید.'
+                _idx = load_index(lambda path: gh_text(path, SITE_REPO))
+                _waiting = sum(1 for x in _idx if x.get('status') in ('waiting_for_approval', 'draft', 'draft_ready', 'received'))
+                if _checked:
+                    _head = f'🔄 بررسی کانال Base انجام شد؛ {_checked} مورد از صف خصوصی همین حالا پردازش شد.'
+                else:
+                    _head = '🔄 بررسی کانال Base انجام شد؛ پست تازه‌ای از کانال در صف نبود.'
+                tg_send(chat_id,
+                        f'{_head}\n\n'
+                        f'📥 پیش‌نویس‌های منتظر بررسی شما: {_waiting}\n'
+                        f'کل بسته‌های ثبت‌شده: {len(_idx)}\n'
+                        'نکته: تلگرام فقط پست‌های تازهٔ کانال را به ربات می‌رساند؛ '
+                        'برای خواندن آرشیو قدیمی از «📖 بازخوانی آرشیو کانال» استفاده کنید.'
+                        f'{_queue_note}', MAIN_MENU)
             elif data == 'storage-status':
                 tg_send(chat_id, (f'🔐 فضای خصوصی پیش‌نویس‌ها\n\nمخزن: {DRAFT_REPO}\n'
                                   f"توکن staging: {'✅ تنظیم شده' if STAGING_PAT else '❌ تنظیم نشده'}\n"

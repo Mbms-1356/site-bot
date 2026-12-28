@@ -223,7 +223,17 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
         return False
 
     try:
-        tg_send(chat_id, '⏳ فایل دریافت شد؛ در حال بررسی و ساخت بسته محتوا هستم...', menu)
+        # Trade-report mode is a single-message delivery (admin rule): no
+        # progress chatter, no separate confirmation — exactly ONE photo
+        # message (logo-branded chart + signal caption) per report.
+        _is_trade_photo = (
+            kind == 'photo'
+            and ((isinstance(state, dict) and state.get('mode') == 'trade-report')
+                 or bool((msg.get('caption') or '').strip()
+                         and any(w in (msg.get('caption') or '')
+                                 for w in ('ورود', 'حد ضرر', 'هدف', 'گزارش معامله')))))
+        if not _is_trade_photo:
+            tg_send(chat_id, '⏳ فایل دریافت شد؛ در حال بررسی و ساخت بسته محتوا هستم...', menu)
         data = file_bytes(file_id)
     except Exception:
         tg_send(chat_id, '⚠️ دریافت فایل از تلگرام ناموفق بود. لطفاً همان فایل را دوباره ارسال کنید.', menu)
@@ -283,26 +293,23 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
                 state.pop('mode', None)
             if _result.get('status') == 'caption':
                 _log = _result.get('log_record') or {}
-                package = make_package({
+                # Admin rule (2026-12-27): trade report = ONLY the branded
+                # chart photo + its signal caption, as ONE message. No reel,
+                # no audio, no cover, no platform captions, no confirmation
+                # message, no Instagram/YouTube links in the caption.
+                # The caption itself is built by trade_report (no links).
+                _record = {
                     'slug': 'trade-report-' + str(_log.get('symbol') or 'xauusd').lower(),
-                    'title': f"گزارش معامله {_log.get('symbol') or ''} | {_log.get('direction') or ''}",
-                    'description': _result['caption'][:155],
-                    'seo_title': f"گزارش معامله {_log.get('symbol') or ''}",
-                    'keywords': ['گزارش معامله', 'LIT', 'مدیریت ریسک', str(_log.get('symbol') or 'XAUUSD')],
-                    'body': [_result['caption']],
-                    'excerpt': _result['caption'][:300],
-                    'podcast_script': '',
-                    'reel_script': '',
-                    'category': 'گزارش معامله',
-                }, _intake_ref(request_id), _result['caption'], '')
-                package.setdefault('source', {})['type'] = 'trade-report'
-                package['trade_report'] = {
-                    'computed': {k: _result['trade'].get(k) for k in
-                                 ('direction', 'entry', 'sl', 'tp', 'live', 'risk_points',
-                                  'reward_points', 'rr', 'open_pl_points', 'open_pl_r')},
-                    'corrections_applied': _result.get('corrections_applied', []),
+                    'symbol': _log.get('symbol') or '',
+                    'direction': _log.get('direction') or '',
+                    'caption': _result['caption'],
                     'char_count': _result.get('char_count'),
-                    'log_record': _log,
+                    'corrections_applied': _result.get('corrections_applied', []),
+                    'computed': {k: _result['trade'].get(k) for k in
+                                 ('entry', 'sl', 'tp', 'live', 'risk_points',
+                                  'reward_points', 'rr', 'open_pl_points', 'open_pl_r')},
+                    'post_type': _post_type,
+                    'created_at': _result.get('generated_at', ''),
                 }
                 # Master prompt §9: deliver ONE edited chart — the circular
                 # logo badged onto the chart itself (top-left, clear of the
@@ -313,32 +320,26 @@ def process_private_upload(msg, state, file_bytes, transcribe, make_article, gh_
                     _chart_out = _branded_chart(data) or data
                 except Exception:
                     _chart_out = data
-                if _chart_out is not data and put_binary:
-                    _branded_path = _store_preview(
-                        put_binary, package['id'], 'trade-chart-branded', _chart_out, '.jpg')
-                    if _branded_path:
-                        package['trade_report']['branded_chart_path'] = _branded_path
-                if media_path:
-                    package['source']['media_path'] = media_path
-                    package['source']['preview_path'] = media_path
-                    package['source']['media_type'] = 'image'
-                score_package(package)
-                save_package(package, lambda path: gh_text(path),
-                             lambda path, value, message: put_json(path, value, message))
-                # Caption-only delivery: the branded chart goes out WITH
-                # the signal caption attached (no separate text message, no
-                # content generation). Telegram caps photo captions at
-                # 1024 chars; trade_report keeps every caption at or below
-                # its CAPTION_MAX_CHARS safety limit (980), so nothing is
-                # ever truncated. No suffix is appended: the full budget
-                # belongs to the caption itself (links/slogans included).
+                # Private archive copy only (no package, no preview fan-out):
+                # the branded chart + a minimal trade log are stored in the
+                # private repo for later review; nothing is published.
+                try:
+                    if put_binary:
+                        _store_preview(put_binary, _record['slug'], 'trade-chart-branded',
+                                       _chart_out, '.jpg')
+                    put_json('content-control/trade-reports.json', _record,
+                             'Store private trade report log')
+                except Exception:
+                    pass
+                # THE single delivery message: photo + caption together.
+                # Telegram caps photo captions at 1024 chars; trade_report
+                # keeps captions at/below CAPTION_MAX_CHARS (900).
                 _photo_caption = _result['caption']
                 if tg_upload:
-                    tg_upload('sendPhoto', 'photo', package.get('slug', 'trade-report') + '.jpg',
+                    tg_upload('sendPhoto', 'photo', _record.get('slug', 'trade-report') + '.jpg',
                               _chart_out, chat_id, _photo_caption, menu)
                 else:
                     tg_send(chat_id, _photo_caption, menu)
-                tg_send(chat_id, f"✅ کپشن گزارش معامله برای بازبینی شما ساخته شد (هنوز منتشر نشده).\n📊 ریسک به ریوارد: 1:{_result['trade']['rr']:.2f} | اصلاحات کپشن شما اعمال شد: {', '.join(_result.get('corrections_applied') or []) or '—'}\n\n{_result_links(package)}", menu)
                 return True
             tg_send(chat_id, _result.get('admin_message') or '📊 سطح‌ها خوانا نیست؛ مقادیر دقیق را در کپشن عکس بنویسید.', menu)
             return True
