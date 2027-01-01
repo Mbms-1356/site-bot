@@ -1,0 +1,32 @@
+{
+  "month": "2026-12",
+  "generated_for": "2027-01",
+  "source_states": [
+    "challenge_state_signals.json",
+    "challenge_state_site.json"
+  ],
+  "summary": {
+    "users": 2,
+    "answers": 6,
+    "correct": 4,
+    "accuracy_percent": 67,
+    "highest_points": 20,
+    "highest_streak": 1
+  },
+  "december_category_performance": {
+    "مدیریت ریسک": {"answers": 2, "correct": 2, "accuracy_percent": 100},
+    "سشن‌ها": {"answers": 1, "correct": 0, "accuracy_percent": 0},
+    "اشتباهات رایج": {"answers": 1, "correct": 0, "accuracy_percent": 0}
+  },
+  "historical_context": {
+    "روان‌شناسی": {"answers": 0, "correct": 0, "accuracy_percent": null},
+    "تحلیل": {"answers": 0, "correct": 0, "accuracy_percent": null},
+    "LIT و آموزش": {"answers": 1, "correct": 1, "accuracy_percent": 100}
+  },
+  "selection_rationale": [
+    "سشن‌ها و اشتباهات رایج به‌دلیل پاسخ غلط در داده‌های دسامبر در بانک جدید با سؤال‌های تازه تقویت شدند.",
+    "مدیریت ریسک با وجود عملکرد بهتر، برای تثبیت محاسبه حجم، ریسک تجمیعی و هزینه اجرا ادامه یافت.",
+    "روان‌شناسی و تحلیل برای جبران کمبود داده عملکردی و حفظ پوشش آموزشی متوازن اضافه شدند.",
+    "LIT با مفاهیم نقدینگی، BOS، POI و Imbalance ادامه یافت؛ هیچ سؤال یا گزینه‌ای وعده سود یا سیگنال قطعی نمی‌دهد."
+  ]
+}
